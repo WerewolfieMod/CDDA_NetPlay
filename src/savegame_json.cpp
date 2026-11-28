@@ -1214,6 +1214,16 @@ void Character::load( const JsonObject &data )
         queued_effect_on_conditions.push( temp );
     }
     data.read( "inactive_eocs", inactive_effect_on_condition_vector );
+
+    // DDA MP v4.0a-343: recipes are Character data, but only avatars used to
+    // save them. The host's session avatar is an NPC, so its learned recipes
+    // were dropped on load and never mirrored to the client. NPCs can learn
+    // recipes (profession grants, disassembly, dialogue), so persist them for
+    // every Character; avatar::store/load keeps writing them for avatars.
+    if( !is_avatar() ) {
+        data.read( "learned_recipes", *learned_recipes );
+        valid_autolearn_skills->clear();
+    }
 }
 
 /**
@@ -1449,6 +1459,12 @@ void Character::store( JsonOut &json ) const
 
     json.end_array();
     json.member( "inactive_eocs", inactive_effect_on_condition_vector );
+
+    // DDA MP v4.0a-343: NPCs can learn recipes too; keep them in the NPC
+    // payload so the client mirror receives the same list as the host.
+    if( !is_avatar() ) {
+        json.member( "learned_recipes", *learned_recipes );
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2194,6 +2210,10 @@ void npc::load( const JsonObject &data )
     }
     data.read( "sleep_session", sleep_session );
     data.read( "unique_id", unique_id );
+    // DDA MP v4.0a-343: identification state travels with netplay avatars.
+    // The member is also present in an avatar profile passed at creation.
+    data.read( "player_identification", player_identification );
+    data.read( "items_identified", items_identified );
     clear_personality_traits();
     generate_personality_traits();
     data.read( "may_activity_occupancy_after_end_items_loc",
@@ -2301,6 +2321,10 @@ void npc::store( JsonOut &json ) const
     json.member( "complaints", complaints );
     json.member( "sleep_session", sleep_session );
     json.member( "unique_id", unique_id );
+    if( player_identification ) {
+        json.member( "player_identification", true );
+        json.member( "items_identified", items_identified );
+    }
     json.member( "may_activity_occupancy_after_end_items_loc",
                  may_activity_occupancy_after_end_items_loc );
 }

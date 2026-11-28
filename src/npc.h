@@ -1080,11 +1080,22 @@ class npc : public Character
         void use_painkiller();
         item *most_appropriate_painkiller();
         void activate_item( item &it );
-        bool has_identified( const itype_id & ) const override {
-            return true;
+        bool has_identified( const itype_id &item_id ) const override {
+            // DDA MP v4.0a-343: netplay session avatars use the player's
+            // identification rules; ordinary NPCs keep the always-known
+            // simplification.
+            return !player_identification || items_identified.count( item_id ) > 0;
         }
-        void identify( const item & ) override {
-            // Do nothing
+        void identify( const item &it ) override {
+            if( player_identification && it.is_identifiable() &&
+                items_identified.insert( it.typeId() ).second ) {
+                add_msg_if_player(
+                    string_format( _( "You skim %s to find out what's in it." ),
+                                   it.type_name() ) );
+            }
+        }
+        void set_player_identification( bool value ) {
+            player_identification = value;
         }
         /**
          * Is the item safe or does the NPC trust you enough?
@@ -1774,6 +1785,11 @@ class npc : public Character
 
         void on_move( const tripoint_abs_ms &old_pos ) override;
     private:
+        // DDA MP v4.0a-343: player-style book identification for netplay
+        // session avatars. Ordinary NPCs leave the flag off and keep the
+        // vanilla always-identified behavior.
+        bool player_identification = false;
+        std::set<itype_id> items_identified;
         // the weapon we're actually holding when using bionic fake guns
         item real_weapon;
         // the index of the bionics for the fake gun;

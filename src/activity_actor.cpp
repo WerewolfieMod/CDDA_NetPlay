@@ -2441,10 +2441,18 @@ bool read_activity_actor::npc_read( npc &learner )
 {
     map &here = get_map();
 
+    // DDA MP v4.0a-343: netplay session avatars follow the player rule, where
+    // an unknown book is skimmed first. Ordinary NPCs always report books as
+    // identified, so this branch is skipped for them.
+    if( !learner.has_identified( book->typeId() ) ) {
+        learner.identify( *book );
+        return true;
+    }
+
     const cata::value_ptr<islot_book> &islotbook = book->type->book;
     const skill_id &skill = islotbook->skill;
 
-    // NPCs don't need to identify the book or learn recipes yet.
+    // NPCs don't learn recipes yet.
     // NPCs don't read to other NPCs yet.
     const bool display_messages = learner.get_fac_id() == faction_your_followers &&
                                   get_player_character().sees( here, learner );

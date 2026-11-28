@@ -79,6 +79,8 @@
 #include "output.h"
 #include "ranged.h"
 #include "recipe.h"
+#include "recipe_dictionary.h"
+#include "skill.h"
 #include "panels.h"
 #include "path_info.h"
 #include "projectile.h"
@@ -1884,6 +1886,9 @@ static void av_fix_identity( npc &n )
         // skip it instead of dereferencing an invalid id.
         n.idz = string_id<npc_template>::NULL_ID();
     }
+    // DDA MP v4.0a-343: the session avatar belongs to a player, so books must
+    // be identified by reading them instead of inheriting the NPC shortcut.
+    n.set_player_identification( true );
 }
 
 shared_ptr_fast<npc> av_find_npc( int npc_id )
@@ -1913,6 +1918,7 @@ shared_ptr_fast<npc> av_find_marked_npc( const std::string &nick )
     const std::string marker = "netplay_avatar:" + nick;
     for( auto &elem : overmap_buffer.get_npcs_near_player( 600 ) ) {
         if( elem && av_npc_alive( elem ) && elem->get_unique_id() == marker ) {
+            av_fix_identity( *elem );
             return elem;
         }
     }
@@ -10432,6 +10438,75 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
     return true;
 }
 
+/* DDA MP v4.0a-343 test: put distinctive values on every client-visible
+ * character fact, push the mirror, and log the authoritative host side. */
+static void mp_log_char_parity( int sid, const Character &who, const char *tag )
+{
+    const bodypart_id arm( "arm_l" );
+    const SkillLevel &fab = who.get_skill_level_object( skill_id( "fabrication" ) );
+    const recipe_id wp( "water_purifier" );
+    const bool knows_wp = wp.is_valid() && who.knows_recipe( &wp.obj() );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test char %s sid=%d arm_l=%d/%d hp=%d pain=%d morale=%d "
+                      "focus=%d fab=%d/%d recipes=%d wp=%d book=%d\n",
+                      tag, sid, who.get_part_hp_cur( arm ), who.get_part_hp_max( arm ),
+                      who.get_hp(), who.get_pain(), who.get_morale_level(),
+                      who.get_focus(), fab.level(), fab.exercise( true ),
+                      static_cast<int>( who.get_learned_recipes().size() ),
+                      knows_wp ? 1 : 0,
+                      who.has_identified( itype_id( "manual_electronics" ) ) ? 1 : 0 );
+        std::fclose( f );
+    }
+}
+
+static bool mp_cmd_test_char_parity_prep( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    const bodypart_id arm( "arm_l" );
+    av->set_focus( 77 );
+    av->clear_morale();
+    av->add_morale( morale_type( "morale_chat" ), 15, 15, 1_hours, 30_minutes, true );
+    av->set_part_hp_cur( arm, std::max( 1, av->get_part_hp_max( arm ) / 3 ) );
+    av->mod_pain( 12 );
+    SkillLevel &fab = av->get_skill_level_object( skill_id( "fabrication" ) );
+    fab.level( 3 );
+    fab.set_exercise( 4567, true );
+    const recipe_id wp( "water_purifier" );
+    if( wp.is_valid() ) {
+        av->learn_recipe( &wp.obj(), true );
+    }
+    mp_log_char_parity( in.sid, *av, "host-prep" );
+    av_send_status( in.sid );
+    mp_log_char_parity( in.sid, *av, "host-sent" );
+    return true;
+}
+
+static bool mp_cmd_test_char_parity_identify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    const item book( itype_id( "manual_electronics" ) );
+    av->identify( book );
+    mp_log_char_parity( in.sid, *av, "host-identified" );
+    av_send_status( in.sid );
+    return true;
+}
+
+static bool mp_cmd_test_char_parity_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av != nullptr ) {
+        mp_log_char_parity( in.sid, *av, "host-verify" );
+    }
+    return true;
+}
+
 static bool mp_cmd_test_trade_verify( const netplay::intent_request &in )
 {
     // DDA MP v4.0a-341 test: the traded item left the avatar and now lives in
@@ -11342,6 +11417,9 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "trade_native", mp_cmd_trade_native );
         r.emplace( "trade_commit", mp_cmd_trade_commit );
         r.emplace( "test_trade_verify", mp_cmd_test_trade_verify );
+        r.emplace( "test_char_parity_prep", mp_cmd_test_char_parity_prep );
+        r.emplace( "test_char_parity_identify", mp_cmd_test_char_parity_identify );
+        r.emplace( "test_char_parity_verify", mp_cmd_test_char_parity_verify );
         r.emplace( "mission_ui", mp_cmd_mission_ui );
         r.emplace( "test_mission_ui_spawn", mp_cmd_test_mission_ui_spawn );
         r.emplace( "vehicle_menu_select", []( const netplay::intent_request &in ) {

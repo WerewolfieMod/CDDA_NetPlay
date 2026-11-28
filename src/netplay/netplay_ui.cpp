@@ -31,6 +31,7 @@
 #include "crafting_gui.h" // select_crafter_and_crafting_recipe (client craft)
 #include "recipe.h"       // recipe::ident (craft intent)
 #include "recipe_dictionary.h" // recipe_dict / recipe_subset (view recipe)
+#include "skill.h"        // SkillLevel (client mirror parity logs)
 #include "faction.h"
 #include "clzones.h"
 #include "field.h"       // fields mirrored into the native map
@@ -10240,6 +10241,59 @@ void run_view_loop()
                             } else if( mp_comp_phase == 2 && mp_comp_ms > 8000 ) {
                                 mp_inv_log( "test: computer done" );
                                 ++mp_comp_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "char_parity" ) {
+                        static int mp_cp_phase = 0;
+                        static auto mp_cp_t0 = std::chrono::steady_clock::now();
+                        const auto log_client_facts = []( const char *tag ) {
+                            avatar &you = get_avatar();
+                            const bodypart_id arm( "arm_l" );
+                            const SkillLevel &fab =
+                                you.get_skill_level_object( skill_id( "fabrication" ) );
+                            const recipe_id wp( "water_purifier" );
+                            const bool knows_wp = wp.is_valid() &&
+                                                  you.knows_recipe( &wp.obj() );
+                            mp_inv_log( string_format(
+                                            "test char %s: arm_l=%d/%d hp=%d pain=%d "
+                                            "morale=%d focus=%d fab=%d/%d recipes=%d wp=%d book=%d",
+                                            tag,
+                                            you.get_part_hp_cur( arm ),
+                                            you.get_part_hp_max( arm ), you.get_hp(),
+                                            you.get_pain(), you.get_morale_level(),
+                                            you.get_focus(), fab.level(), fab.exercise( true ),
+                                            static_cast<int>(
+                                                you.get_learned_recipes().size() ),
+                                            knows_wp ? 1 : 0,
+                                            you.has_identified(
+                                                itype_id( "manual_electronics" ) ) ? 1 : 0 ) );
+                        };
+                        if( mp_cp_phase == 0 ) {
+                            mp_cp_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_char_parity_prep", 0, {} );
+                            mp_inv_log( "test: char parity prep" );
+                            ++mp_cp_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_cp_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_cp_t0 ).count();
+                            if( mp_cp_phase == 1 && mp_cp_ms > 4000 ) {
+                                log_client_facts( "client-before" );
+                                netplay::client_send_intent( "test_char_parity_identify", 0, {} );
+                                ++mp_cp_phase;
+                                sent = false;
+                            } else if( mp_cp_phase == 2 && mp_cp_ms > 8000 ) {
+                                log_client_facts( "client-after" );
+                                netplay::client_send_intent( "test_char_parity_verify", 0, {} );
+                                ++mp_cp_phase;
+                                sent = false;
+                            } else if( mp_cp_phase == 3 && mp_cp_ms > 10000 ) {
+                                mp_inv_log( "test: char parity done" );
+                                ++mp_cp_phase;
                                 sent = true;
                             } else {
                                 sent = false;
