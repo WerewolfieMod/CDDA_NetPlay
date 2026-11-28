@@ -4331,7 +4331,12 @@ void player_morale::store( JsonOut &jsout ) const
 void player_morale::load( const JsonObject &jsin )
 {
     jsin.allow_omitted_members();
+    points.clear();
     jsin.read( "morale", points );
+    // DDA MP v4.0a-344: netplay re-deserializes the mirror avatar every time
+    // the host pushes its state. The cached level must be invalidated or the
+    // client keeps showing the previous morale value.
+    level_is_valid = false;
 }
 
 void mm_submap::serialize( JsonOut &jsout ) const
