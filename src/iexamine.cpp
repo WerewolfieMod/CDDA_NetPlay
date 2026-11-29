@@ -138,6 +138,17 @@ static const efftype_id effect_slow_descent( "slow_descent" );
 static const efftype_id effect_strong_antibiotic( "strong_antibiotic" );
 static const efftype_id effect_strong_antibiotic_visible( "strong_antibiotic_visible" );
 static const efftype_id effect_teleglow( "teleglow" );
+
+/* DDA MP v4.0a-350: host-side look_around would move the host's view and open
+ * a modal on the host. Session avatars use the client's own look mode. */
+static bool mp_remote_peek( Character &you )
+{
+    if( you.is_npc() ) {
+        you.add_msg_if_player( m_info, _( "Use the look command to peek around." ) );
+        return true;
+    }
+    return false;
+}
 static const efftype_id effect_tetanus( "tetanus" );
 static const efftype_id effect_weak_antibiotic( "weak_antibiotic" );
 
@@ -2234,8 +2245,10 @@ void iexamine::door_peephole( Character &you, const tripoint_bub_ms &examp )
     } );
     if( choice == 0 ) {
         // Peek
-        g->peek( examp );
-        you.add_msg_if_player( _( "You peek through the peephole." ) );
+        if( !mp_remote_peek( you ) ) {
+            g->peek( examp );
+            you.add_msg_if_player( _( "You peek through the peephole." ) );
+        }
     } else if( choice == 1 ) {
         here.open_door( you, examp, true, false );
         you.add_msg_if_player( _( "You open the door." ) );
@@ -5040,8 +5053,10 @@ void iexamine::curtains( Character &you, const tripoint_bub_ms &examp )
 
     if( choice == 0 ) {
         // Peek
-        g->peek( examp );
-        you.add_msg_if_player( _( "You carefully peek through the curtains." ) );
+        if( !mp_remote_peek( you ) ) {
+            g->peek( examp );
+            you.add_msg_if_player( _( "You carefully peek through the curtains." ) );
+        }
     } else if( choice == 1 ) {
         // Mr. Gorbachev, tear down those curtains!
         const ter_id &t = here.ter( examp );
@@ -5632,8 +5647,10 @@ void iexamine::ledge( Character &you, const tripoint_bub_ms &examp )
                 return;
             }
 
-            g->peek( where );
-            you.add_msg_if_player( _( "You peek over the ledge." ) );
+            if( !mp_remote_peek( you ) ) {
+                g->peek( where );
+                you.add_msg_if_player( _( "You peek over the ledge." ) );
+            }
             break;
         }
         case ledge_examine_furniture_below: {
