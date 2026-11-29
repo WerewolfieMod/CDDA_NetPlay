@@ -396,7 +396,8 @@ void vehicle::build_electronics_menu( map &here, veh_menu &menu )
             menu.add( _( "Play arcade machine" ) )
             .hotkey( "ARCADE" )
             .enable( !!arc_itm )
-            .on_submit( [arc_itm] { iuse::portable_game( &get_avatar(), arc_itm, tripoint_bub_ms::zero ); } );
+            .on_submit( [arc_itm] { iuse::portable_game( &get_player_character(), arc_itm,
+                                                        tripoint_bub_ms::zero ); } );
             break;
         }
     }

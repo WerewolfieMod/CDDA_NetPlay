@@ -508,6 +508,22 @@ item_location game::inv_map_splice( const item_location_filter &filter, const st
                          title, radius, none_message );
 }
 
+item_location game::inv_map_splice( Character &who, const item_filter &filter,
+                                    const std::string &title, int radius,
+                                    const std::string &none_message )
+{
+    return inv_internal( who, inventory_filter_preset( convert_filter( filter ) ),
+                         title, radius, none_message );
+}
+
+item_location game::inv_map_splice( Character &who, const item_location_filter &filter,
+                                    const std::string &title, int radius,
+                                    const std::string &none_message )
+{
+    return inv_internal( who, inventory_filter_preset( filter ),
+                         title, radius, none_message );
+}
+
 namespace
 {
 class liquid_inventory_selector_preset : public inventory_selector_preset
@@ -2526,21 +2542,41 @@ drop_locations game_menus::inv::multidrop( Character &you )
 
 drop_locations game_menus::inv::pickup( const std::set<tripoint_bub_ms> &targets )
 {
-    return pickup( targets, {} );
+    return pickup( get_avatar(), targets, {} );
+}
+
+drop_locations game_menus::inv::pickup( Character &you,
+                                        const std::set<tripoint_bub_ms> &targets )
+{
+    return pickup( you, targets, {} );
 }
 
 drop_locations game_menus::inv::pickup( const std::set<tripoint_bub_ms> &targets,
                                         const std::vector<drop_location> &selection )
 {
+    return pickup( get_avatar(), targets, selection );
+}
+
+drop_locations game_menus::inv::pickup( Character &you,
+                                        const std::set<tripoint_bub_ms> &targets,
+                                        const std::vector<drop_location> &selection )
+{
     Pickup::pick_info pickup_info = Pickup::pick_info();
-    return pickup( targets, selection, pickup_info );
+    return pickup( you, targets, selection, pickup_info );
 }
 
 drop_locations game_menus::inv::pickup( const std::set<tripoint_bub_ms> &targets,
                                         const std::vector<drop_location> &selection,
                                         Pickup::pick_info &info )
 {
-    avatar &you = get_avatar();
+    return pickup( get_avatar(), targets, selection, info );
+}
+
+drop_locations game_menus::inv::pickup( Character &you,
+                                        const std::set<tripoint_bub_ms> &targets,
+                                        const std::vector<drop_location> &selection,
+                                        Pickup::pick_info &info )
+{
     pickup_inventory_preset preset( you, /*skip_wield_check=*/true, /*ignore_liquidcont=*/true );
     preset.save_state = &pickup_ui_default_state;
 

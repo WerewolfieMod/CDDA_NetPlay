@@ -1285,7 +1285,7 @@ static ret_val<tripoint_bub_ms> check_deploy_square( Character *p, item &it,
         // Check that there is no liquid on the floor.
         // If there is, it needs to be mopped dry with a mop.
         if( here->terrain_moppable( pnt ) ) {
-            if( get_avatar().crafting_inventory().has_quality( qual_MOP ) ) {
+            if( p->crafting_inventory().has_quality( qual_MOP ) ) {
                 here->mop_spills( pnt );
                 p->add_msg_if_player( m_info, _( "You mopped up the spill with a nearby mop when deploying a %s." ),
                                       it.tname() );
@@ -1386,7 +1386,7 @@ void reveal_map_actor::load( const JsonObject &obj, const std::string & )
     optional( obj, false, "terrain", omt_types, omt_reveal_type_reader{} );
 }
 
-void reveal_map_actor::reveal_targets( const tripoint_abs_omt &center,
+void reveal_map_actor::reveal_targets( Character &who, const tripoint_abs_omt &center,
                                        const std::pair<std::string, ot_match_type> &target,
                                        int reveal_distance ) const
 {
@@ -1394,8 +1394,7 @@ void reveal_map_actor::reveal_targets( const tripoint_abs_omt &center,
                         target.second );
     for( const tripoint_abs_omt &place : places ) {
         if( overmap_buffer.seen( place ) != om_vision_level::full ) {
-            // Should be replaced with the character using the item passed as an argument if NPCs ever learn to use maps
-            get_avatar().map_revealed_omts.emplace( place );
+            who.map_revealed_omts.emplace( place );
         }
         overmap_buffer.reveal( place, reveal_distance );
     }
@@ -1431,7 +1430,7 @@ std::optional<int> reveal_map_actor::use( Character *p, item &it, map *,
     p->map_revealed_omts.clear();
     for( const auto &omt : omt_types ) {
         for( int z = -OVERMAP_DEPTH; z <= OVERMAP_HEIGHT; z++ ) {
-            reveal_targets( tripoint_abs_omt( center.xy(), z ), omt, 0 );
+            reveal_targets( *p, tripoint_abs_omt( center.xy(), z ), omt, 0 );
         }
     }
 
@@ -2296,7 +2295,7 @@ std::optional<int> inscribe_actor::use( Character *p, item &it, map *here,
                                              here, dest_.value() );
     }
 
-    item_location loc = game_menus::inv::titled_menu( get_avatar(), _( "Inscribe which item?" ) );
+    item_location loc = game_menus::inv::titled_menu( *p, _( "Inscribe which item?" ) );
     if( !loc ) {
         p->add_msg_if_player( m_info, _( "Never mind." ) );
         return std::nullopt;

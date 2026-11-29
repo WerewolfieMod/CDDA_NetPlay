@@ -708,7 +708,7 @@ void iexamine::nanofab( Character &you, const tripoint_bub_ms &examp )
         std::string name_list = enumerate_as_string( templatenames );
 
         //Template selection
-        nanofab_template = g->inv_map_splice( [&]( const item & e ) {
+        nanofab_template = g->inv_map_splice( you, [&]( const item & e ) {
             return  std::any_of( allowed_template.begin(), allowed_template.end(),
             [&e]( const itype_id itid ) {
                 return e.typeId() == itid;
@@ -3648,7 +3648,7 @@ void iexamine::fireplace( Character &you, const tripoint_bub_ms &examp )
     switch( selection_menu.ret ) {
         case 0:
             none( you, examp );
-            g->pickup( examp );
+            g->pickup( you, examp );
             return;
         case 1: {
             for( auto &firestarter : firestarters ) {
@@ -4525,10 +4525,10 @@ void iexamine::tree_hickory( Character &you, const tripoint_bub_ms &examp )
     you.assign_activity( harvest_activity_actor( examp, auto_forage ) );
 }
 
-static item_location maple_tree_sap_container()
+static item_location maple_tree_sap_container( Character &you )
 {
     const item maple_sap = item( itype_maple_sap, calendar::turn_zero );
-    return g->inv_map_splice( [&]( const item & it ) {
+    return g->inv_map_splice( you, [&]( const item & it ) {
         return it.get_remaining_capacity_for_liquid( maple_sap, true ) > 0;
     }, _( "Use which container to collect sap?" ), PICKUP_RANGE,
     _( "You don't have a container at hand." ) );
@@ -4549,7 +4549,7 @@ void iexamine::tree_maple( Character &you, const tripoint_bub_ms &examp )
     }
 
     map &here = get_map();
-    item_location spile_loc = g->inv_map_splice( [&here]( const item_location & it ) {
+    item_location spile_loc = g->inv_map_splice( you, [&here]( const item_location & it ) {
         return it->get_quality_nonrecursive( qual_TREE_TAP ) > 0 &&
                !( here.ter( it.pos_bub( here ) ) == ter_t_tree_maple_tapped );
     }, _( "Use which tapping tool?" ), PICKUP_RANGE, _( "You don't have a tapping tool at hand." ) );
@@ -4567,7 +4567,7 @@ void iexamine::tree_maple( Character &you, const tripoint_bub_ms &examp )
     add_msg( m_info, _( "You drill the maple tree crust and tap a %s into the prepared hole." ),
              spile_name );
 
-    item_location cont_loc = maple_tree_sap_container();
+    item_location cont_loc = maple_tree_sap_container( you );
 
     item *container = cont_loc.get_item();
     if( container ) {
@@ -4654,7 +4654,7 @@ void iexamine::tree_maple_tapped( Character &you, const tripoint_bub_ms &examp )
         }
 
         case ADD_CONTAINER: {
-            item_location cont_loc = maple_tree_sap_container();
+            item_location cont_loc = maple_tree_sap_container( you );
 
             container = cont_loc.get_item();
             if( container ) {
@@ -5766,7 +5766,7 @@ static Character &best_installer( Character &you, Character &null_player, int di
         return rhs.first < lhs.first;
     } );
     int player_cos = bionic_success_chance( true, -1, difficulty, you );
-    avatar &player_character = get_avatar();
+    Character &player_character = you;
     for( size_t i = 0; i < g->allies().size() ; i ++ ) {
         if( ally_chances[ i ].first > player_cos ) {
             const npc *e = g->allies()[ ally_chances[ i ].second ];
@@ -7315,7 +7315,7 @@ void iexamine::workbench( Character &you, const tripoint_bub_ms &examp )
         workbench_internal( you, examp, std::nullopt );
     } else {
         if( !here.i_at( examp ).empty() ) {
-            g->pickup( examp );
+            g->pickup( you, examp );
         }
         if( item::type_is_defined( here.furn( examp ).obj().deployed_item ) ) {
             deployed_furniture( you, examp );
@@ -7490,7 +7490,7 @@ void iexamine::workbench_internal( Character &you, const tripoint_bub_ms &examp,
             break;
         }
         case get_items: {
-            g->pickup( examp );
+            g->pickup( you, examp );
             break;
         }
         case undeploy: {

@@ -808,6 +808,13 @@ class game
                                       int radius = 0, const std::string &none_message = "" );
         item_location inv_map_splice( const item_location_filter &filter, const std::string &title,
                                       int radius = 0, const std::string &none_message = "" );
+        /// DDA MP v4.0a-347: run the selector for an explicit acting character.
+        item_location inv_map_splice( Character &who, const item_filter &filter,
+                                      const std::string &title, int radius = 0,
+                                      const std::string &none_message = "" );
+        item_location inv_map_splice( Character &who, const item_location_filter &filter,
+                                      const std::string &title, int radius = 0,
+                                      const std::string &none_message = "" );
 
         bool has_gametype() const;
         special_game_type gametype() const;
@@ -1065,6 +1072,7 @@ class game
                                     std::vector<std::string> *harmful_stuff = nullptr ) const;
         // Pick up items from the given point
         void pickup( const tripoint_bub_ms &p );
+        void pickup( Character &who, const tripoint_bub_ms &p );
         void chat( const std::optional<tripoint_bub_ms> &p = std::nullopt ); // Talk to a nearby NPC  'C'
     private:
 

@@ -1373,7 +1373,7 @@ std::optional<int> iuse::remove_all_mods( Character *p, item *, const tripoint_b
         return std::nullopt;
     }
 
-    item_location loc = g->inv_map_splice( []( const item & e ) {
+    item_location loc = g->inv_map_splice( *p, []( const item & e ) {
         for( const item *it : e.toolmods() ) {
             if( !it->is_irremovable() ) {
                 return true;
@@ -2053,7 +2053,7 @@ std::optional<int> iuse::manage_exosuit( Character *p, item *it, const tripoint_
 
 std::optional<int> iuse::pack_cbm( Character *p, item *it, const tripoint_bub_ms & )
 {
-    item_location bionic = g->inv_map_splice( []( const item & e ) {
+    item_location bionic = g->inv_map_splice( *p, []( const item & e ) {
         return e.is_bionic() && e.has_flag( flag_NO_PACKED );
     }, _( "Choose CBM to pack" ), PICKUP_RANGE, _( "You don't have any CBMs." ) );
 
@@ -2117,7 +2117,7 @@ std::optional<int> iuse::water_purifier( Character *p, item *it, const tripoint_
     if( p->cant_do_mounted() ) {
         return std::nullopt;
     }
-    item_location obj = g->inv_map_splice( []( const item & e ) {
+    item_location obj = g->inv_map_splice( *p, []( const item & e ) {
         return !e.empty() && e.has_item_with( []( const item & it ) {
             return it.typeId() == itype_water;
         } );
@@ -4974,7 +4974,7 @@ std::optional<int> iuse::gun_repair( Character *p, item *it, const tripoint_bub_
     }
     item_location loc = game_menus::inv::titled_filter_menu( []( const item_location & loc ) {
         return loc->is_firearm() && !loc->has_flag( flag_NO_REPAIR );
-    }, get_avatar(), _( "Select the firearm to repair:" ) );
+    }, *p, _( "Select the firearm to repair:" ) );
     if( !loc ) {
         p->add_msg_if_player( m_info, _( "You don't have that item!" ) );
         return std::nullopt;
@@ -5084,7 +5084,7 @@ std::optional<int> iuse::toolmod_attach( Character *p, item *it, const tripoint_
         } );
     };
 
-    item_location loc = g->inv_map_splice( filter, _( "Select tool to modify:" ), 1,
+    item_location loc = g->inv_map_splice( *p, filter, _( "Select tool to modify:" ), 1,
                                            _( "You don't have compatible tools." ) );
 
     if( !loc ) {
@@ -7132,8 +7132,7 @@ std::optional<int> iuse::remoteveh( Character *p, item *it, const tripoint_bub_m
         return 0;
     }
 
-    avatar &player_character = get_avatar();
-    tripoint_rel_ms stored_view_offset( player_character.view_offset );
+    tripoint_rel_ms stored_view_offset( p->view_offset );
 
     vehicle *veh = pickveh( pos, choice == 0 );
 
@@ -7168,7 +7167,7 @@ std::optional<int> iuse::remoteveh( Character *p, item *it, const tripoint_bub_m
         }
     }
 
-    player_character.view_offset = stored_view_offset;
+    p->view_offset = stored_view_offset;
     return 1;
 }
 
@@ -7380,7 +7379,7 @@ std::optional<int> iuse::multicooker( Character *p, item *it, const tripoint_bub
         int counter = 0;
         static const std::set<std::string> multicooked_subcats = { "CSC_FOOD_MEAT", "CSC_FOOD_VEGGI", "CSC_FOOD_PASTA" };
 
-        for( const recipe * const &r : get_avatar().get_learned_recipes().in_category(
+        for( const recipe * const &r : p->get_learned_recipes().in_category(
                  crafting_category_CC_FOOD ) ) {
             if( multicooked_subcats.count( r->subcategory ) > 0 ) {
                 std::vector<const recipe *> recipes_to_add;
@@ -8066,7 +8065,7 @@ heater find_heater( Character *p, item *it, bool force_use_it )
             }
             return false;
         };
-        loc = g->inv_map_splice( filter, _( "Select a tool to heat (or cancel to select an appliance):" ),
+        loc = g->inv_map_splice( *p, filter, _( "Select a tool to heat (or cancel to select an appliance):" ),
                                  1,
                                  _( "You don't have a proper heating tool.  Try selecting an appliance with a heater." ) );
         if( !loc ) {
@@ -8122,7 +8121,7 @@ static bool heat_items( Character *p, item *it, bool liquid_items, bool solid_it
     units::mass frozen_weight = 0_gram;
     units::mass not_frozen_weight = 0_gram;
     if( multiple == false ) {
-        item_location loc = g->inv_map_splice( [&here]( const item_location & itm ) {
+        item_location loc = g->inv_map_splice( *p, [&here]( const item_location & itm ) {
             return itm->has_temperature() && !itm->has_own_flag( flag_HOT ) &&
                    ( !itm->made_of_from_type( phase_id::LIQUID ) ||
                      itm.where() == item_location::type::container ||

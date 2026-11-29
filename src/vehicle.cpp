@@ -165,7 +165,7 @@ static const int MAX_WIRE_VEHICLE_SIZE = 24;
 
 void DefaultRemovePartHandler::removed( map *here, vehicle &veh, const int part )
 {
-    avatar &player_character = get_avatar();
+    Character &player_character = get_player_character();
     const vehicle_part &vp = veh.part( part );
     const tripoint_bub_ms part_pos = veh.bub_part_pos( *here, vp );
 
@@ -198,8 +198,10 @@ void DefaultRemovePartHandler::removed( map *here, vehicle &veh, const int part 
     here->clear_vehicle_point_from_cache( &veh, part_pos );
     here->add_vehicle_to_cache( &veh );
     here->memory_cache_dec_set_dirty( part_pos, true );
-    player_character.memorize_clear_decoration(
-        here->get_abs( part_pos ), "vp_" + vp.info().id.str() );
+    if( avatar *pc = player_character.as_avatar() ) {
+        pc->memorize_clear_decoration(
+            here->get_abs( part_pos ), "vp_" + vp.info().id.str() );
+    }
 }
 
 // Vehicle stack methods.

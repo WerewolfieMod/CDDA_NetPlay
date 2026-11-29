@@ -5850,6 +5850,16 @@ void game::pickup( const tripoint_bub_ms &p )
     u.pick_up( game_menus::inv::pickup( {p} ) );
 }
 
+void game::pickup( Character &who, const tripoint_bub_ms &p )
+{
+    map &here = get_map();
+    shared_ptr_fast<game::draw_callback_t> hilite_cb = make_shared_fast<game::draw_callback_t>( [&]() {
+        here.drawsq( w_terrain, p, drawsq_params().highlight( true ) );
+    } );
+    add_draw_callback( hilite_cb );
+    who.pick_up( game_menus::inv::pickup( who, {p} ) );
+}
+
 //Shift player by one tile, look_around(), then restore previous position.
 //represents carefully peeking around a corner, hence the large move cost.
 void game::peek()

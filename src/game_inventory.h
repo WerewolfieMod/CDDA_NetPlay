@@ -119,9 +119,15 @@ drop_locations multidrop( Character &you );
  * @return A list of pairs of item_location, quantity.
  */
 drop_locations pickup( const std::set<tripoint_bub_ms> &targets = {} );
+drop_locations pickup( Character &you, const std::set<tripoint_bub_ms> &targets = {} );
 drop_locations pickup( const std::set<tripoint_bub_ms> &targets,
                        const std::vector<drop_location> &selection );
+drop_locations pickup( Character &you, const std::set<tripoint_bub_ms> &targets,
+                       const std::vector<drop_location> &selection );
 drop_locations pickup( const std::set<tripoint_bub_ms> &targets,
+                       const std::vector<drop_location> &selection,
+                       Pickup::pick_info &info );
+drop_locations pickup( Character &you, const std::set<tripoint_bub_ms> &targets,
                        const std::vector<drop_location> &selection,
                        Pickup::pick_info &info );
 
