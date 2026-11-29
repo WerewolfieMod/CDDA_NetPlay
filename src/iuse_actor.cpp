@@ -2691,7 +2691,7 @@ void learn_spell_actor::info( const item &, std::vector<iteminfo> &dump ) const
     }
     dump.emplace_back( "DESCRIPTION", message );
     dump.emplace_back( "DESCRIPTION", _( "Spells Contained:" ) );
-    avatar &pc = get_avatar();
+    Character &pc = get_player_character();
     for( const std::string &sp_id_str : spells ) {
         const spell_id sp_id( sp_id_str );
         std::string spell_text = sp_id->name.translated();
