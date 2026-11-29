@@ -10259,7 +10259,7 @@ void run_view_loop()
                                 std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - mp_pet_t0 ).count();
                             if( mp_pet_phase == 1 && mp_pet_ms > 2500 ) {
-                                mp_client_dispatch_action( ACTION_EXAMINE, "", "" );
+                                netplay::client_send_intent( "examine_at", 0, { 1, 1 } );
                                 mp_inv_log( "test: pet examine" );
                                 ++mp_pet_phase;
                                 sent = false;

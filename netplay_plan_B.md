@@ -233,7 +233,7 @@ B — это не «ещё несколько intent'ов», а архитект
 | P7-1 | Матрица валидации команд: distance/LOS/ownership/tools/skills/state/turn | host | P1/P3 | нет auto-target/range дыр | PARTIAL (control vehicle theft/hands/reins, fire range/LOS, reach/butcher/NPC distance; tools/skills/state неполные) |
 | P7-2 | Anti-cheat/rate limit/JSON sanitization | host | P1 | вредоносный клиент ограничен | TODO |
 | P7-3 | Desync detection: state hashes/revision/resync | netplay | P2-9 | расхождение обнаруживается | TODO |
-| P7-4 | Reconnect/crash recovery/multi-client | netplay | P2-10 | 2–4 клиента стабильны | PARTIAL (reconnect/resume PASS: `avatar resume nick=player id=5 sid=2`; 2 клиента PASS: `sessions=2 avatars=2 alive=2`; общий send-mutex всё ещё ограничивает 3–4 клиентов и медленные соединения) |
+| P7-4 | Reconnect/crash recovery/multi-client | netplay | P2-10 | 2–4 клиента стабильны | PARTIAL (reconnect/resume PASS: `avatar resume nick=player id=5 sid=2`; 2 клиента PASS: `sessions=2 avatars=2 alive=2`; 3 клиента PASS: `sessions=3 avatars=3 alive=3`; остаётся 4-й клиент, soak и независимые send-очереди для медленных соединений) |
 | P7-5 | Performance: delta size, interest radius, host CPU, client RAM | profiling | P2-8 | бюджет соблюдается | TODO |
 | P7-6 | Host UI blocking policy: никаких клиентских модалок на хосте | host | P3 | хост не ждёт меню | TODO |
 
@@ -245,7 +245,7 @@ B — это не «ещё несколько intent'ов», а архитект
 | P8-2 | Render regression matrix из `netplay_render.audit.md` | tests | P4 | все экраны/настройки | TODO |
 | P8-3 | Single-player reference + client-native comparison | tests | P0-4/P4 | golden screenshots | TODO |
 | P8-4 | Mod compatibility tests | tests | P6 | набор модов проходит | TODO |
-| P8-5 | Long-run/stress/reconnect | tests | P7 | без утечек/десинков | TODO |
+| P8-5 | Long-run/stress/reconnect | tests | P7 | без утечек/десинков | PARTIAL (20-мин soak host+1 client PASS: 573 шага, sessions=1, 0 disconnect/error/death, host WS 1303–1309 MB, delta −2.8 MB; multi-client soak — позже) |
 | P8-6 | Release checklist | docs | all | готовность B | TODO |
 
 ---
@@ -565,6 +565,7 @@ JSON/mapgen:
 | 2026-11-29 | ddamp-v4.0a-352 | P3-10: autopilot controls. `CONTROL_AUTOPILOT` теперь client_action; клиент открывает свой uilist (follow/stop/pre-collision), host-intent `vehicle_autopilot` меняет `autopilot_on`/`is_following`/`precollision_on` и engine state для session-аватара. Host-side `veh_menu` больше не блокирует хост | сборка K495 |
 | 2026-11-29 | ddamp-v4.0a-353 | P3-10: runtime autopilot test. Клиентский test-action `autopilot` спавнит машину, включает follow, переключает pre-collision и останавливает автопилот; host-intent находит машину по vehicle-menu target/позиции аватара | сборка K496; runtime PASS: `mode=0 on=1 follow=1`, `mode=2 cas=1->0`, `mode=1 on=0 follow=0` |
 | 2026-11-29 | ddamp-v4.0a-354 | P3-10: native zone manager. Host отправляет обычные зоны игрока JSON-ом с generation hash; клиент наполняет локальный `zone_manager` и запускает штатный `zone_manager_ui` (создание/редактирование/удаление/вкл-выкл), затем коммитит набор обратно; host проверяет hash и применяет через `zone_manager::replace_regular_zones`, vehicle/personal зоны остаются host-authoritative. Autopilot «Patrol» (intent mode 3) создаёт `VEHICLE_PATROL` зону у машины, если рядом нет, и включает patrol | сборка K498; zones PASS (`zones commit applied=1`, клиентский mirror `target=1`, host `found=1`); patrol runtime PASS (`mode=3 on=1 patrol=1`) |
+| 2026-11-30 | ddamp-v4.0a-356 | P8-1: pet fixture использует явный `examine_at 1,1` (авто-выбор цели уходил на тестовую машину); восстановлены env матрицы (`UTILITY/SPAWN_CAR/PROMPT_UILIST_RET/VEHICLE_MENU/TURRET/CONTAINER_AUTO`) | сборка K500; аудит host+1 выявил критические edge-case'ы, фиксы идут в 357+ |
 | 2026-11-29 | ddamp-v4.0a-355 | P7-4/P8-1: reconnect/multi-client harness + тест-фиксы. Host логирует `avatar resume nick=... id=...`; клиентский test-action `multiclient` трижды шлёт verify; `reconnect`-раннер убивает клиента и поднимает нового с тем же ником; item_menu получил `DDA_MP_TEST_ITEM_MENU_ACTION=f`; npc/dialogue/computer используют явный `examine_at 1,1`; восстановлены env `UTILITY/SPAWN_CAR/PROMPT_UILIST_RET/VEHICLE_MENU/TURRET` для фикстур | сборка K499; item_menu PASS `ok=1`; npc PASS `swapped=1`; computer PASS (`computer select=0 action=25 options=1`, one-shot); dialogue PASS (`dialogue prompt n=1 responses=8`); workbench PASS (`workbench menu row 0..3`); turret reload PASS (`ok=1`, `mag=1 ammo=10`); reconnect PASS (`avatar create nick=player` → kill A → `avatar resume nick=player id=5 sid=2`, B mirror/panels applied); multi-client PASS (5× `ok=1 sessions=2 avatars=2 alive=2`, sid=1 player_a и sid=2 player_b) |
 
 ### 9.3. Что протестировано
@@ -643,7 +644,7 @@ JSON/mapgen:
 1. P1: косметический `learn_spell_actor::info` (read-only подсказка об известных заклинаниях).
 2. P3-10: zone manager/autopilot — DONE (`ddamp-v4.0a-354`).
 3. P8-2/P4-9: render-матрица и golden screenshots.
-4. P7-4: reconnect/crash recovery и 2 клиента — PASS; остаётся масштабирование 3–4 клиентов и независимые send-очереди (`run_reconnect_test_pair.ps1`, `run_multiclient_test_pair.ps1`).
+4. P7-4: reconnect/crash recovery, 2 и 3 клиента — PASS; остаётся 4-й клиент, длинный soak и независимые send-очереди (`run_reconnect_test_pair.ps1`, `run_multiclient_test_pair.ps1`, `run_multiclient3_test_pair.ps1`, `run_soak_test_pair.ps1`).
 5. P8-6: release checklist (после полной играбельной версии).
 
 ### 9.5. Regression matrix
