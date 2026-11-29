@@ -10358,7 +10358,10 @@ void run_view_loop()
                                 std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - mp_npc_t0 ).count();
                             if( mp_npc_phase == 1 && mp_npc_ms > 2500 ) {
-                                mp_client_dispatch_action( ACTION_EXAMINE, "", "" );
+                                // The NPC fixture is at avatar +1,+1; the car
+                                // spawned for the test would win the automatic
+                                // examine direction.
+                                netplay::client_send_intent( "examine_at", 0, { 1, 1 } );
                                 mp_inv_log( "test: npc examine" );
                                 ++mp_npc_phase;
                                 sent = false;
@@ -10389,7 +10392,7 @@ void run_view_loop()
                                 std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - mp_dlg_t0 ).count();
                             if( mp_dlg_phase == 1 && mp_dlg_ms > 2500 ) {
-                                mp_client_dispatch_action( ACTION_EXAMINE, "", "" );
+                                netplay::client_send_intent( "examine_at", 0, { 1, 1 } );
                                 mp_inv_log( "test: dialogue examine" );
                                 ++mp_dlg_phase;
                                 sent = false;
@@ -10415,7 +10418,7 @@ void run_view_loop()
                                 std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - mp_comp_t0 ).count();
                             if( mp_comp_phase == 1 && mp_comp_ms > 2500 ) {
-                                mp_client_dispatch_action( ACTION_EXAMINE, "", "" );
+                                netplay::client_send_intent( "examine_at", 0, { 1, 1 } );
                                 mp_inv_log( "test: computer examine" );
                                 ++mp_comp_phase;
                                 sent = false;
@@ -10875,6 +10878,36 @@ void run_view_loop()
                     } else if( action_name == "zones_test" ) {
                         netplay::client_send_intent( "zones", 0, {} );
                         mp_inv_log( "test: zones request" );
+                    } else if( action_name == "reconnect" ) {
+                        mp_inv_log( "test: reconnect ready" );
+                    } else if( action_name == "multiclient" ) {
+                        static int mp_mc_phase = 0;
+                        static auto mp_mc_t0 = std::chrono::steady_clock::now();
+                        if( mp_mc_phase == 0 ) {
+                            mp_mc_t0 = std::chrono::steady_clock::now();
+                            mp_inv_log( "test: multiclient wait" );
+                            ++mp_mc_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_mc_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_mc_t0 ).count();
+                            if( ( mp_mc_phase == 1 && mp_mc_ms > 4000 ) ||
+                                ( mp_mc_phase == 2 && mp_mc_ms > 9000 ) ||
+                                ( mp_mc_phase == 3 && mp_mc_ms > 14000 ) ) {
+                                netplay::client_send_intent( "test_multiclient_verify", 0, {} );
+                                mp_inv_log( string_format( "test: multiclient verify %d",
+                                                           mp_mc_phase ) );
+                                ++mp_mc_phase;
+                                sent = false;
+                            } else if( mp_mc_phase == 4 && mp_mc_ms > 16000 ) {
+                                mp_inv_log( "test: multiclient done" );
+                                ++mp_mc_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
                     } else if( action_name == "suicide" ) {
                         netplay::client_send_intent( "suicide", 0, {} );
                     } else if( action_name == "autofeatures" ) {

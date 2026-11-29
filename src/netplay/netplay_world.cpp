@@ -2310,6 +2310,14 @@ static void host_handle_one_avatar_op( const avatar_op &op )
         av_wake( npc_ptr );
         av_bind_session( op.sid, npc_ptr->getID().get_value() );
         av_speed_cache[op.sid] = npc_ptr->get_speed();
+        if( netplay::mp_diag_enabled() ) {
+            if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+                std::fprintf( f, "avatar resume nick=%s id=%d sid=%d pos=%d,%d\n",
+                              op.nick.c_str(), npc_ptr->getID().get_value(), op.sid,
+                              npc_ptr->pos_bub().x(), npc_ptr->pos_bub().y() );
+                std::fclose( f );
+            }
+        }
         host_send_avatar_reply( op.sid, frame::AVATAR_OK, encode_avatar_text( found->name ) );
         // DDA MP v4.0a-214: push the first status (panel layout + character
         // mirror) right away; without it a newly bound session has no mirror
@@ -9715,6 +9723,40 @@ static bool mp_cmd_zones_commit( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_multiclient_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    int sessions = 0;
+    int avatars = 0;
+    int alive = 0;
+    for( int sid : netplay::host_session_ids() ) {
+        ++sessions;
+        npc *who = av_session_npc( sid );
+        if( who != nullptr ) {
+            ++avatars;
+            if( !who->is_dead() ) {
+                ++alive;
+            }
+        }
+    }
+    const bool ok = sessions >= 2 && avatars >= 2 && alive >= 2;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test multiclient verify sid=%d nick=%s ok=%d sessions=%d avatars=%d alive=%d\n",
+                      in.sid, av->get_name().c_str(), ok ? 1 : 0, sessions, avatars, alive );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid,
+        string_format( "multiclient ok=%d sessions=%d avatars=%d",
+                       ok ? 1 : 0, sessions, avatars ),
+        static_cast<int>( m_info ) );
+    return true;
+}
+
 static bool mp_cmd_test_zones_verify( const netplay::intent_request &in )
 {
     if( av_session_npc( in.sid ) == nullptr ) {
@@ -11708,6 +11750,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "zones", mp_cmd_zones );
         r.emplace( "zones_commit", mp_cmd_zones_commit );
         r.emplace( "test_zones_verify", mp_cmd_test_zones_verify );
+        r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {
             r.emplace( id, mp_cmd_grab_test );
