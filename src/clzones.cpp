@@ -1678,6 +1678,28 @@ bool zone_manager::remove( zone_data &zone )
     return true;
 }
 
+void zone_manager::replace_regular_zones( const faction_id &fac,
+        std::vector<zone_data> &new_zones )
+{
+    for( auto it = zones.begin(); it != zones.end(); ) {
+        if( it->get_faction() == fac && !it->get_is_vehicle() &&
+            !it->get_is_personal() ) {
+            it = zones.erase( it );
+        } else {
+            ++it;
+        }
+    }
+    for( zone_data &zone : new_zones ) {
+        if( zone.get_faction() != fac || zone.get_is_vehicle() ||
+            zone.get_is_personal() || !has_type( zone.get_type() ) ) {
+            continue;
+        }
+        zones.push_back( std::move( zone ) );
+    }
+    cache_data();
+    cache_vzones();
+}
+
 void zone_manager::swap( zone_data &a, zone_data &b )
 {
     if( a.get_is_vehicle() || b.get_is_vehicle() ) {

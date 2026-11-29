@@ -8187,43 +8187,51 @@ static void mp_test_grab_drag( int sid, npc &av )
     av.grab( object_type::NONE );
 }
 
-/* DDA MP v4.0a-207: read-only list of the player faction's zones. */
+/* DDA MP v4.0a-354: the native zone manager runs on the client over a mirror
+ * of the player faction's regular zones. Vehicle and personal zones stay on
+ * the host; the commit replaces only the regular set. */
+static std::vector<zone_data> mp_player_regular_zones()
+{
+    std::vector<zone_data> out;
+    for( const zone_manager::ref_zone_data &ref : zone_manager::get_manager().get_zones() ) {
+        const zone_data &z = ref.get();
+        if( !z.get_is_vehicle() && !z.get_is_personal() ) {
+            out.push_back( z );
+        }
+    }
+    return out;
+}
+
+static std::string mp_zones_json( const std::vector<zone_data> &zones )
+{
+    std::ostringstream os;
+    JsonOut js( os );
+    js.write( zones );
+    return os.str();
+}
+
+static uint32_t mp_zones_hash( const std::string &data )
+{
+    uint32_t h = 2166136261u;
+    for( const unsigned char c : data ) {
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
 static void mp_send_zones( int sid )
 {
-    zone_manager &zm = zone_manager::get_manager();
-    const auto zones = zm.get_zones();
-    std::string payload;
-    int shown = 0;
-    for( const auto &ref : zones ) {
-        if( shown >= 100 ) {
-            break;
-        }
-        const zone_data &z = ref.get();
-        const tripoint_abs_ms center = z.get_center_point();
-        if( !payload.empty() ) {
-            payload += '\x1f';
-        }
-        payload += z.get_name();
-        payload += '\x1e';
-        payload += z.get_type().str();
-        payload += '\x1e';
-        payload += std::to_string( center.x() );
-        payload += '\x1e';
-        payload += std::to_string( center.y() );
-        payload += '\x1e';
-        payload += std::to_string( center.z() );
-        ++shown;
-    }
+    const std::vector<zone_data> zones = mp_player_regular_zones();
+    const std::string json = mp_zones_json( zones );
+    const std::string payload = std::to_string( mp_zones_hash( json ) ) + '\x1f' + json;
     if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
-        std::fprintf( f, "zones sid=%d shown=%d\n", sid, shown );
+        std::fprintf( f, "zones sid=%d shown=%d bytes=%d\n",
+                      sid, static_cast<int>( zones.size() ),
+                      static_cast<int>( json.size() ) );
         std::fclose( f );
     }
-    if( payload.empty() ) {
-        netplay::host_send_event_to_sid(
-            sid, fork_text( "No zones." ), static_cast<int>( m_info ) );
-    } else {
-        netplay::host_send_event_to_sid( sid, payload, netplay::EVENT_ZONES );
-    }
+    netplay::host_send_event_to_sid( sid, payload, netplay::EVENT_ZONES );
 }
 
 namespace
@@ -8272,6 +8280,21 @@ static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
             case 2:
                 veh.precollision_on = !veh.precollision_on;
                 break;
+            case 3: {
+                // Patrol: vanilla opens the zone manager when no patrol zone
+                // is nearby; the client cannot draw host zones in that modal,
+                // so create a small zone around the vehicle and start.
+                const zone_type_id patrol( "VEHICLE_PATROL" );
+                zone_manager &mgr = zone_manager::get_manager();
+                if( !mgr.has_near( patrol, av->pos_abs(), MAX_VIEW_DISTANCE ) ) {
+                    mgr.add( "Vehicle patrol", patrol, your_fac, false, true,
+                             av->pos_abs() + tripoint_rel_ms( -1, -1, 0 ),
+                             av->pos_abs() + tripoint_rel_ms( 1, 1, 0 ),
+                             nullptr, true );
+                }
+                veh.enable_patrol( here );
+                break;
+            }
             default:
                 break;
         }
@@ -8280,9 +8303,11 @@ static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
     av_send_status( in.sid );
     av_send_session_picture( in.sid, av->pos_bub(), av );
     if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
-        std::fprintf( f, "vehicle autopilot sid=%d mode=%d on=%d follow=%d cas=%d\n",
+        std::fprintf( f,
+                      "vehicle autopilot sid=%d mode=%d on=%d follow=%d cas=%d patrol=%d\n",
                       in.sid, in.args[0], veh.autopilot_on ? 1 : 0,
-                      veh.is_following ? 1 : 0, veh.precollision_on ? 1 : 0 );
+                      veh.is_following ? 1 : 0, veh.precollision_on ? 1 : 0,
+                      veh.is_patrolling ? 1 : 0 );
         std::fclose( f );
     }
     if( !netplay::host_avatar_keys_pending() ) {
@@ -9638,6 +9663,80 @@ static bool mp_cmd_zones( const netplay::intent_request &in )
     if( av_session_npc( in.sid ) != nullptr ) {
         mp_send_zones( in.sid );
     }
+    return true;
+}
+
+static bool mp_cmd_zones_commit( const netplay::intent_request &in )
+{
+    if( av_session_npc( in.sid ) == nullptr ) {
+        return true;
+    }
+    const std::string::size_type sep = in.data.find( '\x1f' );
+    if( sep == std::string::npos ) {
+        return true;
+    }
+    const std::string expected_hash = in.data.substr( 0, sep );
+    const std::string json = in.data.substr( sep + 1 );
+    const std::string current_json = mp_zones_json( mp_player_regular_zones() );
+    if( expected_hash != std::to_string( mp_zones_hash( current_json ) ) ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "Zones changed on the host. Reopen the zone manager." ),
+            static_cast<int>( m_info ) );
+        mp_send_zones( in.sid );
+        return true;
+    }
+    std::vector<zone_data> zones;
+    try {
+        JsonValue jv = json_loader::from_string( json );
+        jv.read( zones );
+    } catch( const std::exception &e ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+            std::fprintf( f, "zones commit parse error sid=%d err=%s\n",
+                          in.sid, e.what() );
+            std::fclose( f );
+        }
+        return true;
+    }
+    int applied = 0;
+    for( const zone_data &z : zones ) {
+        if( !z.get_is_vehicle() && !z.get_is_personal() &&
+            z.get_type().is_valid() ) {
+            ++applied;
+        }
+    }
+    zone_manager::get_manager().replace_regular_zones( your_fac, zones );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+        std::fprintf( f, "zones commit sid=%d applied=%d\n", in.sid, applied );
+        std::fclose( f );
+    }
+    mp_send_zones( in.sid );
+    netplay::host_send_event_to_sid(
+        in.sid, fork_text( "Zones updated." ), static_cast<int>( m_info ) );
+    return true;
+}
+
+static bool mp_cmd_test_zones_verify( const netplay::intent_request &in )
+{
+    if( av_session_npc( in.sid ) == nullptr ) {
+        return true;
+    }
+    const std::vector<zone_data> zones = mp_player_regular_zones();
+    bool found = false;
+    for( const zone_data &z : zones ) {
+        if( z.get_type() == zone_type_id( "VEHICLE_PATROL" ) &&
+            z.get_name() == "MP Autopilot Patrol" ) {
+            found = true;
+            break;
+        }
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+        std::fprintf( f, "test zones verify sid=%d found=%d regular=%d\n",
+                      in.sid, found ? 1 : 0, static_cast<int>( zones.size() ) );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "zones verify found=%d", found ? 1 : 0 ),
+        static_cast<int>( m_info ) );
     return true;
 }
 
@@ -11607,6 +11706,8 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "sort_armor", mp_cmd_sort_armor );
         r.emplace( "movement_mode", mp_cmd_movement_mode );
         r.emplace( "zones", mp_cmd_zones );
+        r.emplace( "zones_commit", mp_cmd_zones_commit );
+        r.emplace( "test_zones_verify", mp_cmd_test_zones_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {
             r.emplace( id, mp_cmd_grab_test );

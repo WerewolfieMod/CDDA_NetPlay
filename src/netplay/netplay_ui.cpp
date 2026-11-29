@@ -4584,6 +4584,7 @@ static void mp_run_vehicle_autopilot_menu()
     menu.addentry( 0, true, 'f', _( "Follow the player" ) );
     menu.addentry( 1, true, 's', _( "Stop autopilot" ) );
     menu.addentry( 2, true, 'c', _( "Toggle pre-collision system" ) );
+    menu.addentry( 3, true, 'p', _( "Patrol (create a nearby patrol zone if needed)" ) );
     menu.query();
     if( menu.ret >= 0 ) {
         netplay::client_send_intent( "vehicle_autopilot", 0, { menu.ret } );
@@ -4900,53 +4901,117 @@ static void mp_run_vehicle_engine_menu( const std::string &payload )
     }
 }
 
-/* DDA MP v4.0a-207: read-only zone list streamed from the host. */
+/* DDA MP v4.0a-354: native zone manager over the host's regular-zone mirror.
+ * The host sends its authoritative set with a generation hash; the client
+ * edits it with the stock UI and sends the resulting set back for the host to
+ * validate and apply. The host echoes the applied set once; that echo updates
+ * the mirror without reopening the UI. */
 static void mp_run_zones( const std::string &payload )
 {
-    std::vector<std::string> rows;
-    std::string::size_type pos = 0;
-    while( pos <= payload.size() ) {
-        const std::string::size_type sep = payload.find( '\x1f', pos );
-        const std::string item = payload.substr( pos, sep == std::string::npos
-                                                  ? std::string::npos : sep - pos );
-        std::vector<std::string> fields;
-        std::string::size_type fpos = 0;
-        while( fpos <= item.size() ) {
-            const std::string::size_type fsep = item.find( '\x1e', fpos );
-            fields.push_back( item.substr( fpos, fsep == std::string::npos
-                                           ? std::string::npos : fsep - fpos ) );
-            if( fsep == std::string::npos ) {
-                break;
-            }
-            fpos = fsep + 1;
-        }
-        if( fields.size() >= 5 ) {
-            const zone_type_id type( fields[1] );
-            const std::string type_name = type.is_valid() ? type.obj().name() : fields[1];
-            rows.push_back( fields[0] + "  -  " + type_name +
-                            string_format( " (%s,%s,%s)", fields[2], fields[3], fields[4] ) );
-        }
-        if( sep == std::string::npos ) {
-            break;
-        }
-        pos = sep + 1;
-    }
-    if( rows.empty() ) {
+    const std::string::size_type sep = payload.find( '\x1f' );
+    if( sep == std::string::npos ) {
         return;
     }
-    uilist menu;
-    menu.title = netplay::fork_text( "Zones" );
-    for( const std::string &row : rows ) {
-        menu.addentry( row );
+    const std::string source_hash = payload.substr( 0, sep );
+    const std::string source_json = payload.substr( sep + 1 );
+    zone_manager &zm = zone_manager::get_manager();
+    zm.clear();
+    try {
+        JsonValue jv = json_loader::from_string( source_json );
+        zm.deserialize( jv );
+    } catch( const std::exception &e ) {
+        mp_inv_log( std::string( "ui: zones parse error " ) + e.what() );
+        return;
     }
-    menu.addentry( netplay::fork_text( "Close" ) );
-    mp_inv_log( string_format( "ui: zones open entries=%d",
-                               static_cast<int>( rows.size() ) ) );
+    static bool mp_zones_await_echo = false;
+    static int mp_zones_test_phase = 0;
+    const bool zones_test = std::getenv( "DDA_MP_TEST_ZONES" ) != nullptr;
+    const auto count_regular = [&zm]() {
+        int n = 0;
+        for( const zone_manager::ref_zone_data &ref : zm.get_zones() ) {
+            const zone_data &z = ref.get();
+            if( !z.get_is_vehicle() && !z.get_is_personal() ) {
+                ++n;
+            }
+        }
+        return n;
+    };
+    if( mp_zones_await_echo ) {
+        mp_zones_await_echo = false;
+        if( zones_test && mp_zones_test_phase == 1 ) {
+            bool target = false;
+            for( const zone_manager::ref_zone_data &ref : zm.get_zones() ) {
+                const zone_data &z = ref.get();
+                if( z.get_type() == zone_type_id( "VEHICLE_PATROL" ) &&
+                    z.get_name() == "MP Autopilot Patrol" ) {
+                    target = true;
+                    break;
+                }
+            }
+            mp_inv_log( string_format( "ui: zones test mirror entries=%d target=%d",
+                                       count_regular(), target ? 1 : 0 ) );
+            netplay::client_send_intent( "test_zones_verify", 0, {} );
+            mp_zones_test_phase = 2;
+        } else {
+            mp_inv_log( string_format( "ui: zones sync entries=%d", count_regular() ) );
+        }
+        return;
+    }
+    if( zones_test && mp_zones_test_phase == 0 ) {
+        const int before = count_regular();
+        const tripoint_abs_ms center = get_avatar().pos_abs();
+        zm.add( "MP Autopilot Patrol", zone_type_id( "VEHICLE_PATROL" ),
+                your_fac, false, true,
+                center + tripoint_rel_ms( -1, -1, 0 ),
+                center + tripoint_rel_ms( 1, 1, 0 ), nullptr, true );
+        mp_inv_log( string_format( "ui: zones test add before=%d after=%d",
+                                   before, count_regular() ) );
+        std::vector<zone_data> out;
+        for( const zone_manager::ref_zone_data &ref : zm.get_zones() ) {
+            const zone_data &z = ref.get();
+            if( !z.get_is_vehicle() && !z.get_is_personal() ) {
+                out.push_back( z );
+            }
+        }
+        std::ostringstream os;
+        {
+            JsonOut js( os );
+            js.write( out );
+        }
+        netplay::client_send_intent( "zones_commit", 0, {},
+                                     source_hash + '\x1f' + os.str() );
+        mp_inv_log( "ui: zones test commit" );
+        mp_zones_test_phase = 1;
+        mp_zones_await_echo = true;
+        return;
+    }
+    mp_inv_log( string_format( "ui: zones open entries=%d", count_regular() ) );
     {
         ui_adaptor blocker( ui_adaptor::disable_uis_below{} );
-        menu.query();
+        zone_manager_ui::display_zone_manager();
     }
-    mp_inv_log( "ui: zones closed" );
+    std::vector<zone_data> out;
+    for( const zone_manager::ref_zone_data &ref : zm.get_zones() ) {
+        const zone_data &z = ref.get();
+        if( !z.get_is_vehicle() && !z.get_is_personal() ) {
+            out.push_back( z );
+        }
+    }
+    std::ostringstream os;
+    {
+        JsonOut js( os );
+        js.write( out );
+    }
+    const std::string updated = os.str();
+    mp_inv_log( string_format( "ui: zones closed entries=%d changed=%d",
+                               static_cast<int>( out.size() ),
+                               updated == source_json ? 0 : 1 ) );
+    if( updated != source_json ) {
+        netplay::client_send_intent( "zones_commit", 0, {},
+                                     source_hash + '\x1f' + updated );
+        mp_inv_log( "action: zones commit" );
+        mp_zones_await_echo = true;
+    }
 }
 
 
@@ -9811,6 +9876,11 @@ void run_view_loop()
                                 ++mp_ap_phase;
                                 sent = false;
                             } else if( mp_ap_phase == 4 && mp_ap_ms > 9000 ) {
+                                netplay::client_send_intent( "vehicle_autopilot", 0, { 3 } );
+                                mp_inv_log( "test: autopilot patrol" );
+                                ++mp_ap_phase;
+                                sent = false;
+                            } else if( mp_ap_phase == 5 && mp_ap_ms > 11000 ) {
                                 mp_inv_log( "test: autopilot done" );
                                 ++mp_ap_phase;
                                 sent = true;
@@ -10802,6 +10872,9 @@ void run_view_loop()
                         }
                     } else if( action_name == "zones" ) {
                         netplay::client_send_intent( "zones", 0, {} );
+                    } else if( action_name == "zones_test" ) {
+                        netplay::client_send_intent( "zones", 0, {} );
+                        mp_inv_log( "test: zones request" );
                     } else if( action_name == "suicide" ) {
                         netplay::client_send_intent( "suicide", 0, {} );
                     } else if( action_name == "autofeatures" ) {

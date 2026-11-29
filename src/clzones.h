@@ -660,6 +660,11 @@ class zone_manager
         void create_vehicle_loot_zone( class vehicle &vehicle, const point_rel_ms &mount_point,
                                        zone_data &new_zone, map *pmap = nullptr );
 
+        // DDA MP v4.0a-354: replace the faction's regular (non-vehicle,
+        // non-personal) zones with a client-edited set. Vehicle and personal
+        // zones stay host-authoritative.
+        void replace_regular_zones( const faction_id &fac, std::vector<zone_data> &new_zones );
+
         bool remove( zone_data &zone );
 
         unsigned int size() const {
