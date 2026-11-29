@@ -1528,7 +1528,7 @@ std::optional<int> iuse::fish_trap_tick( Character *p, item *it, const tripoint_
             return 0;
         }
 
-        avatar &player = get_avatar();
+        Character &player = p != nullptr ? *p : get_player_character();
 
         int success = -50;
         const float surv = player.get_skill_level( skill_survival );
@@ -2901,7 +2901,7 @@ std::optional<int> iuse::geiger( Character *p, item *it, const tripoint_bub_ms &
     return 1;
 }
 
-std::optional<int> iuse::geiger_active( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::geiger_active( Character *p, item *it, const tripoint_bub_ms &pos )
 {
     bool activation_success = it->activation_success();
 
@@ -2923,7 +2923,7 @@ std::optional<int> iuse::geiger_active( Character *, item *it, const tripoint_bu
     }
 
     sounds::sound( pos, 6, sounds::sound_t::alarm, description, true, "tool", sound_var );
-    if( !get_avatar().can_hear( pos, 6 ) ) {
+    if( p != nullptr && !p->can_hear( pos, 6 ) ) {
         // can not hear it, but may have alarmed other creatures
         return 0;
     }
@@ -3015,7 +3015,7 @@ std::optional<int> iuse::can_goo( Character *p, item *it, const tripoint_bub_ms 
     return 1;
 }
 
-std::optional<int> iuse::granade_act( Character *, item *it, const tripoint_bub_ms &pos )
+std::optional<int> iuse::granade_act( Character *p, item *it, const tripoint_bub_ms &pos )
 {
     if( pos.x() == -999 || pos.y() == -999 ) {
         return std::nullopt;
@@ -3026,7 +3026,7 @@ std::optional<int> iuse::granade_act( Character *, item *it, const tripoint_bub_
 
     int explosion_radius = 3;
     int effect_roll = rng( 1, 4 );
-    avatar &player_character = get_avatar();
+    Character &player_character = p != nullptr ? *p : get_player_character();
     switch( effect_roll ) {
         case 1:
             sounds::sound( pos, 100, sounds::sound_t::electronic_speech, _( "BUGFIXES!" ),
@@ -3195,9 +3195,9 @@ std::optional<int> iuse::grenade_inc_act( Character *p, item *, const tripoint_b
         here.add_field( dest, fd_incendiary, 3 );
     }
 
-    avatar &player = get_avatar();
-    if( player.has_unfulfilled_pyromania() ) {
-        player.fulfill_pyromania_sees( here, pos, _( "Fire…  Good…" ), false );
+    avatar *player = p != nullptr ? p->as_avatar() : nullptr;
+    if( player != nullptr && player->has_unfulfilled_pyromania() ) {
+        player->fulfill_pyromania_sees( here, pos, _( "Fire…  Good…" ), false );
     }
     return 0;
 }
@@ -7551,7 +7551,7 @@ std::optional<int> iuse::multicooker_tick( Character *p, item *it, const tripoin
         /** @EFFECT_INT increases chance of checking multi-cooker on time */
 
         /** @EFFECT_SURVIVAL increases chance of checking multi-cooker on time */
-        avatar &player = get_avatar();
+        Character &player = p != nullptr ? *p : get_player_character();
         if( player.get_int() + player.get_skill_level( skill_cooking ) + player.get_skill_level(
                 skill_survival ) > 16 ) {
             add_msg( m_info, _( "The multi-cooker should be finishing shortly…" ) );
