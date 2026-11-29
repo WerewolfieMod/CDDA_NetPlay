@@ -3451,6 +3451,7 @@ static void mp_run_mission_journal( const std::string &payload )
 /* DDA MP v4.0a-341: native trade UI on the client. The host streams a tagged
  * NPC snapshot; trade_ui runs on the mirror and the chosen uid lists travel
  * back as trade_commit. */
+static std::string mp_test_auto_trade_uid;
 static void mp_run_native_trade( const std::string &payload )
 {
     int dx = 0;
@@ -3475,6 +3476,44 @@ static void mp_run_native_trade( const std::string &payload )
                                trader.get_name().c_str(), dx, dy, cost ) );
     if( const char *auto_trade = std::getenv( "DDA_MP_TEST_NATIVE_TRADE_AUTO" );
         auto_trade != nullptr && auto_trade[0] != '\0' ) {
+        if( std::string( auto_trade ) == "buy" ) {
+            // Test path: buy one item from the trader, skip the UI.
+            std::string uid;
+            for( item *it : trader.inv_dump() ) {
+                if( it != nullptr ) {
+                    uid = it->get_var( "mp_uid", std::string() );
+                    if( !uid.empty() ) {
+                        break;
+                    }
+                }
+            }
+            if( uid.empty() ) {
+                mp_inv_log( "native trade auto: trader has no tagged item" );
+                return;
+            }
+            std::ostringstream os;
+            JsonOut js( os );
+            js.start_object();
+            js.member( "dx", dx );
+            js.member( "dy", dy );
+            js.member( "cost", cost );
+            js.member( "delta_bank", 0 );
+            js.member( "you" );
+            js.start_array();
+            js.end_array();
+            js.member( "trader" );
+            js.start_array();
+            js.start_object();
+            js.member( "uid", uid );
+            js.member( "count", 1 );
+            js.end_object();
+            js.end_array();
+            js.end_object();
+            mp_test_auto_trade_uid = uid;
+            netplay::client_send_intent( "trade_commit", 0, {}, os.str() );
+            mp_inv_log( string_format( "native trade auto: buy uid=%s", uid.c_str() ) );
+            return;
+        }
         // Test path: sell the wielded item, skip the interactive UI.
         const item_location sold = get_avatar().get_wielded_item();
         if( !sold ) {
@@ -10342,9 +10381,15 @@ void run_view_loop()
                                 ++mp_tr_phase;
                                 sent = false;
                             } else if( mp_tr_phase == 2 && mp_tr_ms > 7000 ) {
-                                netplay::client_send_intent( "test_trade_verify", 0, {},
-                                                             mp_tr_uid );
-                                mp_inv_log( "test: trade verify" );
+                                const char *auto_trade =
+                                    std::getenv( "DDA_MP_TEST_NATIVE_TRADE_AUTO" );
+                                const bool buying = auto_trade != nullptr &&
+                                                    std::string( auto_trade ) == "buy";
+                                netplay::client_send_intent(
+                                    buying ? "test_trade_buy_verify" : "test_trade_verify",
+                                    0, {}, buying ? mp_test_auto_trade_uid : mp_tr_uid );
+                                mp_inv_log( buying ? "test: trade buy verify" :
+                                            "test: trade verify" );
                                 ++mp_tr_phase;
                                 sent = false;
                             } else if( mp_tr_phase == 3 && mp_tr_ms > 10000 ) {

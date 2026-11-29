@@ -10589,6 +10589,36 @@ static bool mp_cmd_test_trade_verify( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_trade_buy_verify( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-349 test: a bought item must be on the session avatar, not
+    // on the trader and not on the host player.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || in.data.empty() ) {
+        return true;
+    }
+    const bool on_avatar = static_cast<bool>( mp_find_character_uid( *av, in.data ) );
+    bool on_npc = false;
+    for( npc &guy : g->all_npcs() ) {
+        if( &guy != av && mp_find_character_uid( guy, in.data ) ) {
+            on_npc = true;
+            break;
+        }
+    }
+    const bool on_host = static_cast<bool>( mp_find_character_uid( get_avatar(), in.data ) );
+    const bool ok = on_avatar && !on_npc && !on_host;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test trade buy verify sid=%d uid=%s ok=%d av=%d npc=%d host=%d\n",
+                      in.sid, in.data.c_str(), ok ? 1 : 0, on_avatar ? 1 : 0,
+                      on_npc ? 1 : 0, on_host ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "trade buy verify ok=%d", ok ? 1 : 0 ),
+        static_cast<int>( m_info ) );
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -11480,6 +11510,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "trade_native", mp_cmd_trade_native );
         r.emplace( "trade_commit", mp_cmd_trade_commit );
         r.emplace( "test_trade_verify", mp_cmd_test_trade_verify );
+        r.emplace( "test_trade_buy_verify", mp_cmd_test_trade_buy_verify );
         r.emplace( "test_char_parity_prep", mp_cmd_test_char_parity_prep );
         r.emplace( "test_char_parity_identify", mp_cmd_test_char_parity_identify );
         r.emplace( "test_char_parity_verify", mp_cmd_test_char_parity_verify );
