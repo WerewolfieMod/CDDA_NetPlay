@@ -42,6 +42,7 @@
 #include "mapdata.h"
 #include "messages.h"
 #include "mission.h"
+#include "netplay/netplay.h"
 #include "monster.h"
 #include "netplay/netplay.h"
 #include "mtype.h"
@@ -1710,11 +1711,13 @@ void computer_session::action_emerg_ref_center()
     print_line( _( "SEARCHING FOR NEAREST REFUGEE CENTER, PLEASE WAIT…" ) );
 
     tripoint_abs_omt mission_target;
-    avatar &player_character = get_avatar();
+    Character &player_character = get_player_character();
     // Check completed missions too, so people can't repeatedly get the mission.
-    const std::vector<mission *> completed_missions = player_character.get_completed_missions();
-    std::vector<mission *> missions = player_character.get_active_missions();
-    missions.insert( missions.end(), completed_missions.begin(), completed_missions.end() );
+    std::vector<mission *> missions = missions_for( player_character );
+    if( const avatar *pc = player_character.as_avatar() ) {
+        const std::vector<mission *> completed_missions = pc->get_completed_missions();
+        missions.insert( missions.end(), completed_missions.begin(), completed_missions.end() );
+    }
 
     auto is_refugee_mission = [ &mission_target ]( mission * mission ) {
         if( mission->get_type().id == mission_MISSION_REACH_REFUGEE_CENTER ) {
@@ -1731,6 +1734,9 @@ void computer_session::action_emerg_ref_center()
         mission *new_mission =
             mission::reserve_new( mission_MISSION_REACH_REFUGEE_CENTER, character_id() );
         new_mission->assign( player_character );
+        if( !player_character.is_avatar() ) {
+            netplay::host_note_session_mission( player_character, new_mission );
+        }
         mission_target = new_mission->get_target();
     }
 

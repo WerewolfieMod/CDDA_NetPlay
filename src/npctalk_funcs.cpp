@@ -43,6 +43,7 @@
 #include "martialarts.h"
 #include "messages.h"
 #include "mission.h"
+#include "netplay/netplay.h"
 #include "monster.h"
 #include "mutation.h"
 #include "npc.h"
@@ -112,7 +113,11 @@ void talk_function::assign_mission( npc &p )
                                       " is already assigned!";
         return;
     }
-    miss->assign( get_avatar() );
+    Character &player = get_player_character();
+    miss->assign( player );
+    if( !player.is_avatar() ) {
+        netplay::host_note_session_mission( player, miss );
+    }
     p.chatbin.missions_assigned.push_back( miss );
     const auto it = std::find( p.chatbin.missions.begin(), p.chatbin.missions.end(), miss );
     p.chatbin.missions.erase( it );
@@ -1122,7 +1127,11 @@ void talk_function::lead_to_safety( npc &p )
 {
     mission *reach_safety_mission = mission::reserve_new( mission_MISSION_REACH_SAFETY,
                                     character_id() );
-    reach_safety_mission->assign( get_avatar() );
+    Character &player = get_player_character();
+    reach_safety_mission->assign( player );
+    if( !player.is_avatar() ) {
+        netplay::host_note_session_mission( player, reach_safety_mission );
+    }
     p.goal = reach_safety_mission->get_target();
     p.set_attitude( NPCATT_LEAD );
 }

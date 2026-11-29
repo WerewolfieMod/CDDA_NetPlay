@@ -1520,7 +1520,9 @@ void iexamine::intercom_balthazar( Character &you, const tripoint_bub_ms &examp 
         you.add_msg_if_player( m_info, _( "No one responds." ) );
     } else {
         // TODO: This needs to be converted a talker_console or something
-        get_avatar().talk_to( get_talker_for( *intercom_npcs.front() ), false );
+        if( avatar *pc = you.as_avatar() ) {
+            pc->talk_to( get_talker_for( *intercom_npcs.front() ), false );
+        }
     }
 }
 
@@ -1564,8 +1566,10 @@ void iexamine::intercom( Character &you, const tripoint_bub_ms &examp )
     if( !op ) {
         you.add_msg_if_player( m_info, _( "No one responds." ) );
     } else {
-        get_avatar().talk_to( get_talker_for( *op ), false, false, false, "",
-                              _( "the intercom" ) );
+        if( avatar *pc = you.as_avatar() ) {
+            pc->talk_to( get_talker_for( *op ), false, false, false, "",
+                         _( "the intercom" ) );
+        }
     }
 }
 
@@ -4332,9 +4336,8 @@ void iexamine::keg( Character &you, const tripoint_bub_ms &examp )
         drink.set_relative_rot( drink_rot[ drink_index ] );
         drink.charges = 0;
         bool keg_full = false;
-        Character &player_character = get_player_character();
         for( int i = 0; i < charges_held && !keg_full; i++ ) {
-            player_character.use_charges( drink.typeId(), 1 );
+            you.use_charges( drink.typeId(), 1 );
             drink.charges++;
             keg_full = drink.volume() >= keg_cap;
         }
@@ -5605,7 +5608,11 @@ void iexamine::ledge( Character &you, const tripoint_bub_ms &examp )
             } else {
                 add_msg( m_info, _( "You jump over an obstacle." ) );
                 you.set_activity_level( BRISK_EXERCISE );
-                g->place_player( jump_target );
+                if( you.is_avatar() ) {
+                    g->place_player( jump_target );
+                } else {
+                    you.setpos( here, jump_target );
+                }
             }
             break;
         }
@@ -5653,7 +5660,7 @@ void iexamine::ledge( Character &you, const tripoint_bub_ms &examp )
             if( jump_direction == 1 || jump_direction == 3 || jump_direction == 5 || jump_direction == 7 ) {
                 glide_distance = std::round( 0.7 * glide_distance );
             }
-            you.as_avatar()->grab( object_type::NONE );
+            you.grab( object_type::NONE );
             glide_activity_actor glide( &you, jump_direction, glide_distance );
             you.remove_effect( effect_bouldering );
             you.assign_activity( glide );
@@ -6859,9 +6866,8 @@ static void mill_load_food( Character &you, const tripoint_bub_ms &examp,
     comps.clear();
     comps.emplace_back( what->typeId(), amount );
 
-    Character &player_character = get_player_character();
     // select from where to get the items from and place them
-    inv.form_from_map( player_character.pos_bub(), PICKUP_RANGE, &player_character );
+    inv.form_from_map( you.pos_bub(), PICKUP_RANGE, &you );
     inv.remove_items_with( []( const item & it ) {
         return it.rotten();
     } );

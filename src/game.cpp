@@ -11115,6 +11115,8 @@ void game::shift_destination_preview( const point_rel_ms &delta )
 float game::slip_down_chance( climb_maneuver, climbing_aid_id aid_id,
                               bool show_chance_messages )
 {
+    // DDA MP v4.0a-346: resolve the acting player, not the host avatar.
+    Character &u = get_player_character();
     if( aid_id.is_null() ) {
         // The NULL climbing aid ID may be passed as a default argument.
         aid_id = climbing_aid_default;
@@ -11259,6 +11261,8 @@ bool game::slip_down( climb_maneuver maneuver, climbing_aid_id aid_id,
                       bool show_chance_messages )
 {
     map &here = get_map();
+    // DDA MP v4.0a-346: the slipping character is the scoped player.
+    Character &u = get_player_character();
 
     float slip = slip_down_chance( maneuver, aid_id, show_chance_messages );
 
@@ -11441,7 +11445,7 @@ void game::climb_down_using( const tripoint_bub_ms &examp, climbing_aid_id aid_i
     }
 
     // Rough messaging about safety.  "seems safe" can leave a 1-2% chance unlike "perfectly safe".
-    bool levitating = u.has_flag( json_flag_LEVITATION );
+    bool levitating = you.has_flag( json_flag_LEVITATION );
     bool seems_perfectly_safe = slip_chance < -5 && aid.down.max_height >= fall.height;
     if( !levitating ) {
         if( seems_perfectly_safe ) {

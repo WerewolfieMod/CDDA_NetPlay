@@ -524,7 +524,8 @@ bool trapfunc::tripwire( const tripoint_bub_ms &p, Creature *c, item * )
     monster *z = dynamic_cast<monster *>( c );
     Character *you = dynamic_cast<Character *>( c );
 
-    Character &player_character = get_player_character();
+    Character &player_character = ( z != nullptr && z->mounted_player != nullptr ) ?
+                                  *z->mounted_player : get_player_character();
     map &here = get_map();
     if( z != nullptr ) {
         if( z->has_effect( effect_ridden ) ) {
@@ -1403,7 +1404,11 @@ bool trapfunc::sinkhole( const tripoint_bub_ms &p, Creature *c, item *i )
     if( z != nullptr ) {
         if( z->has_effect( effect_ridden ) ) {
             add_msg( m_bad, _( "Your %s falls into a sinkhole!" ), z->get_name() );
-            get_player_character().forced_dismount();
+            if( z->mounted_player != nullptr ) {
+                z->mounted_player->forced_dismount();
+            } else {
+                get_player_character().forced_dismount();
+            }
         }
     } else if( you != nullptr ) {
         bool success = false;
@@ -1551,7 +1556,11 @@ bool trapfunc::glow( const tripoint_bub_ms &p, Creature *c, item * )
         if( z->has_effect( effect_ridden ) ) {
             if( one_in( 3 ) ) {
                 add_msg( m_bad, _( "You're bathed in radiation!" ) );
-                get_player_character().irradiate( rng( 10, 30 ) );
+                if( z->mounted_player != nullptr ) {
+                    z->mounted_player->irradiate( rng( 10, 30 ) );
+                } else {
+                    get_player_character().irradiate( rng( 10, 30 ) );
+                }
             } else if( one_in( 4 ) ) {
                 add_msg( m_bad, _( "A blinding flash strikes you!" ) );
                 explosion_handler::flashbang( p );

@@ -1872,13 +1872,17 @@ void Character::perform_technique( const ma_technique &technique, Creature &t,
                 ( to_swimmable && to_deepwater ) || // Dive into deep water
                 is_mounted() ||
                 ( veh0 != nullptr && std::abs( veh0->velocity ) > 100 ) || // Diving from moving vehicle
-                ( veh0 != nullptr && veh0->player_in_control( here, get_avatar() ) ) || // Player is driving
+                ( veh0 != nullptr && veh0->player_in_control( here, *this ) ) || // Player is driving
                 has_effect( effect_amigara ) ||
                 has_flag( json_flag_GRAB );
             if( !move_issue ) {
                 if( t_pos != prev_pos ) {
-                    g->place_player( prev_pos );
-                    g->on_move_effects();
+                    if( is_avatar() ) {
+                        g->place_player( prev_pos );
+                        g->on_move_effects();
+                    } else {
+                        setpos( here, prev_pos );
+                    }
                 }
             }
         }

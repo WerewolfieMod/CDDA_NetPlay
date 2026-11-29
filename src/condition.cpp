@@ -582,8 +582,10 @@ conditional_t::func f_u_has_mission( const JsonObject &jo, std::string_view memb
 {
     str_or_var u_mission = get_str_or_var( jo.get_member( member ), member, true );
     return [u_mission]( const_dialogue const & d ) {
-        for( mission *miss_it : get_avatar().get_active_missions() ) {
-            if( miss_it->mission_id() == mission_type_id( u_mission.evaluate( d ) ) ) {
+        Character &player = get_player_character();
+        for( mission *miss_it : mission::get_all_active() ) {
+            if( miss_it->get_assigned_player_id() == player.getID() &&
+                miss_it->mission_id() == mission_type_id( u_mission.evaluate( d ) ) ) {
                 return true;
             }
         }
@@ -599,8 +601,9 @@ conditional_t::func f_u_monsters_in_direction( const JsonObject &jo,
         //This string_to_enum function is defined in widget.h. Should it be moved?
         const int card_dir = static_cast<int>( io::string_to_enum<cardinal_direction>( dir.evaluate(
                 d ) ) );
-        int monster_count = get_avatar().get_mon_visible().unique_mons[card_dir].size();
-        return monster_count > 0;
+        const avatar *viewer = get_player_character().as_avatar();
+        return viewer != nullptr &&
+               !viewer->get_mon_visible().unique_mons[card_dir].empty();
     };
 }
 
@@ -611,7 +614,8 @@ conditional_t::func f_u_safe_mode_trigger( const JsonObject &jo, std::string_vie
         //This string_to_enum function is defined in widget.h. Should it be moved?
         const int card_dir = static_cast<int>( io::string_to_enum<cardinal_direction>( dir.evaluate(
                 d ) ) );
-        return get_avatar().get_mon_visible().dangerous[card_dir];
+        const avatar *viewer = get_player_character().as_avatar();
+        return viewer != nullptr && viewer->get_mon_visible().dangerous[card_dir];
     };
 }
 

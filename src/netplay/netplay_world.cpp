@@ -4146,6 +4146,25 @@ static item_location av_find_by_uid( npc &av, const std::string &uid )
     return mp_find_character_uid( av, uid );
 }
 
+namespace {
+/* Scope the host "player" to one session avatar while a vehicle menu entry is
+ * built or executed, an activity runs, or an item/examine action is applied.
+ * get_player_character() is used by most callbacks; get_avatar() deliberately
+ * stays the host avatar. */
+struct mp_player_character_scope {
+    Character *previous = nullptr;
+    explicit mp_player_character_scope( Character &who )
+        : previous( get_player_character_override() ) {
+        set_player_character_override( &who );
+    }
+    ~mp_player_character_scope() {
+        set_player_character_override( previous );
+    }
+    mp_player_character_scope( const mp_player_character_scope & ) = delete;
+    mp_player_character_scope &operator=( const mp_player_character_scope & ) = delete;
+};
+} // namespace
+
 void host_pump_inventory_actions()
 {
     if( !host_is_running() ) {
@@ -4190,6 +4209,8 @@ void host_pump_inventory_actions()
         npc *av = npc_ptr.get();
         // DDA MP v4.0a-142: the whole action runs in the avatar's region.
         region_scope scope( sid );
+        // Item actions and activity selectors must resolve to the client.
+        mp_player_character_scope player_scope( *av );
         // Map-bound actions (drop, spill checks) must see the avatar's own
         // reality bubble, exactly like a movement key does. Keep the shared
         // pointer alive: anchoring can unload/reload tracker entries.
@@ -5504,6 +5525,7 @@ void host_pump_client_actions()
                 }
                 const std::size_t msg_before = Messages::generation();
                 const tripoint_bub_ms p = *target;
+                mp_player_character_scope player_scope( *av );
                 if( here.has_furn( p ) && here.furn( p ).obj().can_examine( p ) ) {
                     here.furn( p ).obj().examine( *av, p );
                 } else if( here.ter( p ).obj().can_examine( p ) ) {
@@ -6738,25 +6760,6 @@ static void mp_session_handbrake( int sid, npc &av )
                                 mp_vel_before, veh.velocity, mp_cruise_before,
                                 veh.cruise_velocity ) );
 }
-
-namespace {
-/* Scope the host "player" to one session avatar while a vehicle menu entry is
- * built or executed. get_player_character() is used by build_interact_menu's
- * conditions and by most callbacks; get_avatar() is deliberately not changed,
- * so entries that need the real avatar (arcade, fold) stay marked unavailable. */
-struct mp_player_character_scope {
-    Character *previous = nullptr;
-    explicit mp_player_character_scope( Character &who )
-        : previous( get_player_character_override() ) {
-        set_player_character_override( &who );
-    }
-    ~mp_player_character_scope() {
-        set_player_character_override( previous );
-    }
-    mp_player_character_scope( const mp_player_character_scope & ) = delete;
-    mp_player_character_scope &operator=( const mp_player_character_scope & ) = delete;
-};
-} // namespace
 
 /* DDA MP v4.0a-282: actions whose callbacks only change the vehicle (or act on
  * the scoped session character without opening a host-side modal). Everything
@@ -11680,6 +11683,8 @@ void host_note_world_turn()
             // DDA MP v4.0a-142: the turn pass and the status push run in the
             // avatar's region (a split region has its own map and creatures).
             region_scope scope( sid );
+            // Activity/EOC internals still call get_player_character().
+            mp_player_character_scope player_scope( *av );
             // DDA MP v4.0a-345: the vanilla NPC pass skips netplay avatars
             // (do_turn.cpp) and disconnected avatars must stay frozen. Run the
             // base Character pass here for every bound session avatar, whether
