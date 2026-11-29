@@ -6,6 +6,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_stdlib.h"
 #include "input_enums.h"
+#include "netplay/netplay.h"
 #include "ret_val.h"
 #include "text.h"
 #include "translations.h"
@@ -334,6 +335,18 @@ void string_input_popup_imgui::add_to_history( const std::string &value ) const
 
 std::string string_input_popup_imgui::query()
 {
+    // DDA MP v4.0a-357: signs, pet renames and other string prompts belong to
+    // the owning client when a session action is running, never to the host.
+    if( netplay::host_prompt_owner() != 0 ) {
+        const std::optional<std::string> answer =
+            netplay::host_prompt_string( label, text, max_input_length );
+        if( !answer ) {
+            is_cancelled = true;
+            return old_input;
+        }
+        is_cancelled = false;
+        return *answer;
+    }
     is_cancelled = false;
 
     while( true ) {

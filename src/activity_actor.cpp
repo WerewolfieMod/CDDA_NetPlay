@@ -11800,7 +11800,43 @@ void vehicle_activity_actor::complete_vehicle( player_activity &act, Character &
     const point_rel_ms &d = vp_mount_location_opp.xy();
     const vpart_id part_id = vp_id;
     const vpart_info &vpinfo = part_id.obj();
-    const int vp_ind = vp_index;
+    int vp_ind = vp_index;
+    // DDA MP v4.0a-357: the client may have started a repair/removal while
+    // another player inserted/removed an earlier part. Re-resolve the part by
+    // id + mount instead of touching whatever now sits at the old index.
+    const bool mp_part_operation =
+        sub_activity == VEHICLE_REPAIR || sub_activity == VEHICLE_REFILL ||
+        sub_activity == VEHICLE_REMOVE || sub_activity == VEHICLE_REMOVE_APPLIANCE;
+    if( mp_part_operation ) {
+        const auto matches = [&]( int i ) {
+            return i >= 0 && i < veh.part_count() &&
+                   veh.part( i ).info().id == part_id;
+        };
+        if( !matches( vp_ind ) ) {
+            int found = -1;
+            for( int i = 0; i < veh.part_count(); ++i ) {
+                if( !matches( i ) ) {
+                    continue;
+                }
+                if( found < 0 ) {
+                    found = i;
+                }
+                if( veh.part( i ).mount == vp_mount_location_opp.xy() ) {
+                    found = i;
+                    break;
+                }
+            }
+            if( found < 0 ) {
+                you.add_msg_if_player(
+                    m_info,
+                    //~ 1$s is the vehicle part name
+                    _( "The %1$s has already been removed by someone else." ),
+                    vpinfo.name() );
+                return;
+            }
+            vp_ind = found;
+        }
+    }
 
     switch( sub_activity ) {
         case VEHICLE_INSTALL: {

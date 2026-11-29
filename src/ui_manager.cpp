@@ -10,6 +10,7 @@
 #include "cata_imgui.h"
 #include "cata_scope_helpers.h"
 #include "cursesdef.h"
+#include "netplay/netplay.h"
 #include "point.h"
 
 #if defined(EMSCRIPTEN)
@@ -588,6 +589,9 @@ void invalidate( const rectangle<point> &rect, const bool reenable_uis_below )
 
 void redraw()
 {
+    // DDA MP v4.0a-357: native client modals (trade, vehicle, missions,
+    // dialogue) block the view loop, so drain a pending host prompt here.
+    netplay::client_pump_prompt();
     ui_adaptor::redraw();
 }
 

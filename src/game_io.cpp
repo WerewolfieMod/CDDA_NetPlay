@@ -67,6 +67,7 @@
 #include "memorial_logger.h"
 #include "messages.h"
 #include "netplay/netplay.h"  // save diagnostics for the netplay host
+#include "netplay/netplay_region.h" // fold split regions around MAPBUFFER.save
 #include "mod_manager.h"
 #include "options.h"
 #include "output.h"
@@ -593,8 +594,14 @@ bool game::save_dimension_data()
 }
 bool game::save_maps()
 {
+    // DDA MP v4.0a-357: split region maps are views over MAPBUFFER submaps.
+    // Fold them first so MAPBUFFER.save() cannot delete live submaps under
+    // the client, then rebuild them once the save has completed. Bind `here`
+    // only after the fold: before it, get_map() may be a region map that the
+    // fold is about to free.
+    netplay::host_prepare_save();
     map &here = get_map();
-
+    bool saved = false;
     try {
         mp_save_trace( "maps: map save start" );
         here.save();
@@ -605,11 +612,13 @@ bool game::save_maps()
         mp_save_trace( "maps: mapbuffer save start" );
         MAPBUFFER.save(); // can throw
         mp_save_trace( "maps: mapbuffer save end" );
-        return true;
+        saved = true;
     } catch( const std::exception &err ) {
         popup( _( "Failed to save the maps: %s" ), err.what() );
-        return false;
+        saved = false;
     }
+    netplay::host_finish_save();
+    return saved;
 }
 
 bool game::save_player_data()

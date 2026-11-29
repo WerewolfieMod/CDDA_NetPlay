@@ -120,6 +120,10 @@ namespace turn_handler
 {
 bool cleanup_at_end()
 {
+    // DDA MP v4.0a-357: quitting, dying, or quickloading must end the network
+    // session cleanly: send BYE, close the sockets, fold split regions, and
+    // drop every sid-to-avatar/mission/item binding before the world changes.
+    netplay::host_stop();
     avatar &u = get_avatar();
     if( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE ) {
         // Put (non-hallucinations) into the overmap so they are not lost.
@@ -460,15 +464,21 @@ void tick_split_region( Character &viewer )
 {
     map &m = get_map();
     const int levz = m.get_abs_sub().z();
+    // DDA MP v4.0a-357: map_cache, field pushes and vehicle follow/autopilot
+    // use get_player_character(); make the region's avatar the player for the
+    // whole tick instead of silently falling back to the host.
+    Character *prev_player = get_player_character_override();
+    set_player_character_override( &viewer );
     m.build_floor_caches();
     m.process_falling();
     m.vehmove();
     m.process_fields();
     m.process_items();
     m.creature_in_field( viewer );
-    m.build_map_cache( levz, true );
+    m.build_map_cache_for( levz, true, viewer );
     monmove();
     m.furniture_terrain_emit_fields();
+    set_player_character_override( prev_player );
 }
 
 void overmap_npc_move()

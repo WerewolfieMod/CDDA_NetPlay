@@ -199,6 +199,12 @@ void mission::process_all()
 
     for( auto &e : world_missions ) {
         mission &miss = e.second;
+        // DDA MP: missions assigned to a remote session avatar are processed
+        // by the netplay turn pump with that avatar, never against the host.
+        const character_id assigned = miss.get_assigned_player_id();
+        if( assigned.is_valid() && assigned != player_character.getID() ) {
+            continue;
+        }
         const bool was_in_progress = miss.in_progress();
         const bool can_skip_item_check = item_filter_valid && was_in_progress &&
                                          !miss.get_npc_id().is_valid() &&
@@ -875,14 +881,20 @@ bool mission::in_progress() const
 
 void mission::process()
 {
+    process( get_avatar() );
+}
+
+void mission::process( Character &player_character )
+{
     if( !in_progress() ) {
         return;
     }
 
     if( has_deadline() && calendar::turn > deadline ) {
-        fail();
-    } else if( !npc_id.is_valid() && is_complete( npc_id ) ) { // No quest giver.
-        wrap_up();
+        fail( player_character );
+    } else if( !npc_id.is_valid() &&
+               is_complete( npc_id, player_character ) ) { // No quest giver.
+        wrap_up( player_character );
     }
 }
 

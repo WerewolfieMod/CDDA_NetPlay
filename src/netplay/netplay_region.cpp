@@ -308,6 +308,37 @@ void maybe_test_teleport()
 
 } // namespace
 
+/* DDA MP v4.0a-357: when a client walks back into the host bubble, its region
+ * is destroyed. The creatures that were alive around it must move into the
+ * host's store/tracker instead of being despawned into the overmap horde. */
+static void merge_region_monsters_into_host( bubble_region &reg )
+{
+    map *host_map = region_map( mp_host_region );
+    for( const shared_ptr_fast<monster> &m : reg.monsters ) {
+        if( !m || m->is_dead_state() ) {
+            continue;
+        }
+        bool kept = false;
+        if( host_map != nullptr && mp_active_region == 0 ) {
+            const tripoint_abs_ms ap = m->pos_abs();
+            if( host_map->inbounds( host_map->get_bub( ap ) ) ) {
+                kept = get_creature_tracker().add( m );
+            }
+        }
+        if( !kept ) {
+            std::vector<shared_ptr_fast<monster>> &store = mp_host_region.monsters;
+            if( std::find( store.begin(), store.end(), m ) == store.end() ) {
+                store.push_back( m );
+            }
+        }
+    }
+    reg.monsters.clear();
+    for( const auto &entry : reg.saved ) {
+        mp_host_region.saved.insert( entry );
+    }
+    reg.saved.clear();
+}
+
 void host_region_sync()
 {
     if( !host_is_running() ) {
@@ -316,6 +347,7 @@ void host_region_sync()
     maybe_test_teleport();
 
     const tripoint_abs_ms host_pos = get_avatar().pos_abs();
+    const std::map<int, int> previous_assignment = mp_session_region;
     std::map<int, int> assignment;
     bool changed = false;
 
@@ -394,6 +426,20 @@ void host_region_sync()
         }
     }
     for( int id : unused_regions ) {
+        bool merged_into_host = false;
+        for( const auto &prev : previous_assignment ) {
+            const auto now = assignment.find( prev.first );
+            if( prev.second == id && now != assignment.end() && now->second == 0 ) {
+                merged_into_host = true;
+                break;
+            }
+        }
+        if( merged_into_host ) {
+            const auto reg_it = mp_regions.find( id );
+            if( reg_it != mp_regions.end() ) {
+                merge_region_monsters_into_host( reg_it->second );
+            }
+        }
         destroy_region( id );
         changed = true;
     }
@@ -429,6 +475,26 @@ void host_region_shutdown()
     mp_regions.clear();
     mp_session_region.clear();
     mp_next_region_id = 1;
+}
+
+void host_prepare_save()
+{
+    if( !host_is_running() || mp_regions.empty() ) {
+        return;
+    }
+    // MAPBUFFER.save() treats everything outside the host's current map as
+    // unloaded and frees those submaps. A split region's map is a second view
+    // over the same submaps; drop it before that happens.
+    host_region_shutdown();
+}
+
+void host_finish_save()
+{
+    if( !host_is_running() ) {
+        return;
+    }
+    // Recreate the split regions from the freshly saved maps.
+    host_region_sync();
 }
 
 bool host_session_region_split( int sid )

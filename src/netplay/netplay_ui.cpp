@@ -7533,6 +7533,14 @@ static void mp_run_prompt( const netplay::prompt_request &pr )
 {
     netplay::prompt_answer ans;
     ans.id = pr.id;
+    // DDA MP v4.0a-357 test hook: leave the host prompt unanswered so the
+    // timeout/cancel path can be exercised without a human.
+    if( const char *drop = std::getenv( "DDA_MP_TEST_PROMPT_DROP" );
+        drop != nullptr && drop[0] != '\0' ) {
+        mp_inv_log( string_format( "prompt: dropped type=%d id=%u",
+                                   static_cast<int>( pr.type ), pr.id ) );
+        return;
+    }
     // DDA MP v4.0a-311 test hook: answer a bridged integer prompt without a
     // human at the client.
     if( pr.type == netplay::prompt_type::query_int ) {
@@ -7628,6 +7636,30 @@ static void mp_run_prompt( const netplay::prompt_request &pr )
     mp_inv_log( string_format( "prompt: type=%d ret=%d idx=%d canceled=%d",
                                static_cast<int>( pr.type ), ans.retval, ans.index,
                                ans.canceled ? 1 : 0 ) );
+}
+
+/* DDA MP v4.0a-357: the view loop used to be the only place that drained
+ * PROMPT_REQ frames. While a native client modal (trade, vehicle menu,
+ * mission UI, dialogue) is open, the host could wait for an answer until its
+ * 60 s timeout. ui_manager::redraw() calls this non-blocking hook, so a
+ * pending client prompt is handled above whatever modal is currently open.
+ * The reentrancy guard keeps the nested prompt's own redraws from recursing. */
+void client_pump_prompt()
+{
+    if( !netplay::client_is_connected() ) {
+        return;
+    }
+    static bool in_prompt = false;
+    if( in_prompt ) {
+        return;
+    }
+    netplay::prompt_request pr;
+    if( !netplay::client_take_prompt( pr ) ) {
+        return;
+    }
+    in_prompt = true;
+    mp_run_prompt( pr );
+    in_prompt = false;
 }
 
 void run_view_loop()
@@ -10878,6 +10910,140 @@ void run_view_loop()
                     } else if( action_name == "zones_test" ) {
                         netplay::client_send_intent( "zones", 0, {} );
                         mp_inv_log( "test: zones request" );
+                    } else if( action_name == "save_test" ) {
+                        static int mp_sv_phase = 0;
+                        static auto mp_sv_t0 = std::chrono::steady_clock::now();
+                        static auto mp_sv_last = std::chrono::steady_clock::now() -
+                                                 std::chrono::seconds( 10 );
+                        const auto mp_sv_now = std::chrono::steady_clock::now();
+                        if( mp_sv_phase == 0 ) {
+                            mp_sv_t0 = mp_sv_now;
+                            mp_sv_last = mp_sv_now;
+                            mp_inv_log( "test: save maps wait" );
+                            mp_sv_phase = 1;
+                            sent = false;
+                        } else if( mp_sv_now - mp_sv_t0 < std::chrono::seconds( 20 ) ) {
+                            if( mp_sv_now - mp_sv_last > std::chrono::seconds( 3 ) ) {
+                                mp_sv_last = mp_sv_now;
+                                netplay::client_send_intent( "test_save_maps", 0, {} );
+                                mp_inv_log( "test: save maps request" );
+                            }
+                            sent = false;
+                        } else {
+                            mp_inv_log( "test: save maps done" );
+                            mp_sv_phase = 2;
+                            sent = true;
+                        }
+                    } else if( action_name == "uid_test" ) {
+                        static int mp_uid_phase = 0;
+                        static auto mp_uid_t0 = std::chrono::steady_clock::now();
+                        if( mp_uid_phase == 0 ) {
+                            mp_uid_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_uid_split", 0, {} );
+                            mp_inv_log( "test: uid split request" );
+                            ++mp_uid_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_uid_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_uid_t0 ).count();
+                            if( mp_uid_phase == 1 && mp_uid_ms > 4000 ) {
+                                mp_inv_log( "test: uid split done" );
+                                ++mp_uid_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "body_test" ) {
+                        static int mp_body_phase = 0;
+                        static auto mp_body_t0 = std::chrono::steady_clock::now();
+                        static auto mp_body_last = std::chrono::steady_clock::now() -
+                                                   std::chrono::seconds( 10 );
+                        const auto mp_body_now = std::chrono::steady_clock::now();
+                        if( mp_body_phase == 0 ) {
+                            mp_body_t0 = mp_body_now;
+                            mp_body_last = mp_body_now;
+                            netplay::client_send_intent( "test_body_setup", 0, {} );
+                            mp_inv_log( "test: body setup request" );
+                            mp_body_phase = 1;
+                            sent = false;
+                        } else {
+                            const auto mp_body_elapsed = mp_body_now - mp_body_t0;
+                            if( mp_body_phase < 3 &&
+                                mp_body_elapsed < std::chrono::seconds( 18 ) &&
+                                mp_body_now - mp_body_last > std::chrono::seconds( 3 ) ) {
+                                // The join flow can rebind the avatar once; keep
+                                // re-arming the scorching fixture until it sticks.
+                                mp_body_last = mp_body_now;
+                                netplay::client_send_intent( "test_body_setup", 0, {} );
+                                mp_inv_log( "test: body setup retry" );
+                                sent = false;
+                            } else if( mp_body_phase < 3 &&
+                                       mp_body_elapsed >= std::chrono::seconds( 40 ) ) {
+                                netplay::client_send_intent( "test_body_verify", 0, {} );
+                                mp_inv_log( "test: body verify request" );
+                                mp_body_phase = 3;
+                                sent = false;
+                            } else if( mp_body_phase == 3 &&
+                                       mp_body_elapsed >= std::chrono::seconds( 44 ) ) {
+                                mp_inv_log( "test: body done" );
+                                mp_body_phase = 4;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "prompt_timeout_test" ) {
+                        static int mp_pt_phase = 0;
+                        static auto mp_pt_t0 = std::chrono::steady_clock::now();
+                        if( mp_pt_phase == 0 ) {
+                            mp_pt_t0 = std::chrono::steady_clock::now();
+                            mp_inv_log( "test: prompt timeout wait" );
+                            ++mp_pt_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_pt_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_pt_t0 ).count();
+                            if( mp_pt_phase == 1 && mp_pt_ms > 3000 ) {
+                                netplay::client_send_intent( "test_prompt_timeout", 0, {} );
+                                mp_inv_log( "test: prompt timeout request" );
+                                ++mp_pt_phase;
+                                sent = false;
+                            } else if( mp_pt_phase == 2 && mp_pt_ms > 12000 ) {
+                                mp_inv_log( "test: prompt timeout done" );
+                                ++mp_pt_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "mission_rebind_test" ) {
+                        static int mp_mr_phase = 0;
+                        static auto mp_mr_t0 = std::chrono::steady_clock::now();
+                        if( mp_mr_phase == 0 ) {
+                            mp_mr_t0 = std::chrono::steady_clock::now();
+                            mp_inv_log( "test: mission rebind wait" );
+                            ++mp_mr_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_mr_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_mr_t0 ).count();
+                            if( mp_mr_phase == 1 && mp_mr_ms > 3000 ) {
+                                netplay::client_send_intent( "test_mission_rebind", 0, {} );
+                                mp_inv_log( "test: mission rebind request" );
+                                ++mp_mr_phase;
+                                sent = false;
+                            } else if( mp_mr_phase == 2 && mp_mr_ms > 8000 ) {
+                                mp_inv_log( "test: mission rebind done" );
+                                ++mp_mr_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
                     } else if( action_name == "reconnect" ) {
                         mp_inv_log( "test: reconnect ready" );
                     } else if( action_name == "multiclient" ) {

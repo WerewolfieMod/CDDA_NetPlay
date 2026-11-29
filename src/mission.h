@@ -410,6 +410,8 @@ class mission
         bool in_progress() const;
         /** Processes this mission. */
         void process();
+        /// DDA MP: process a mission against its owning player, not get_avatar().
+        void process( Character &player_character );
         /** Called when the player talks with an NPC. May resolve mission goals, e.g. MGOAL_TALK_TO_NPC. */
         void on_talk_with_npc( const character_id &npc_id );
 

@@ -51,6 +51,12 @@ int bionic_install_price( Character &installer, Character &patient, item_locatio
 int adjusted_price( item const *it, int amount, Character const &buyer, Character const &seller );
 int trading_price( Character const &buyer, Character const &seller,
                    trade_selector::entry_t const &it );
+/// DDA MP: session avatars are npcs, but one side of the trade is a player.
+/// Return -1 when the trader refuses the item, otherwise the role-correct price.
+int trading_price_player_sells( Character &player, npc &trader,
+                                trade_selector::entry_t const &it );
+int trading_price_player_buys( Character &player, npc &trader,
+                               trade_selector::entry_t const &it );
 int calc_npc_owes_you( const npc &np, int your_balance );
 int calc_npc_owes_you( const npc &np, const Character &player, int your_balance );
 bool npc_will_accept_trade( npc const &np, int your_balance );

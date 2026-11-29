@@ -148,6 +148,17 @@ std::vector<item_pricing> npc_trading::init_selling( npc &np )
     return result;
 }
 
+static double net_price_adjustment_role( const Character &buyer, const Character &seller,
+        bool seller_is_npc )
+{
+    int const int_diff = seller.get_int() - buyer.get_int();
+    double const int_adj = 1 + 0.05 * std::min( 19, std::abs( int_diff ) );
+    double const soc_adj = price_adjustment( round( seller.get_skill_level( skill_speech ) -
+                           buyer.get_skill_level( skill_speech ) ) );
+    double const adjust = int_diff >= 0 ? int_adj * soc_adj : soc_adj / int_adj;
+    return seller_is_npc ? adjust : -1 / adjust;
+}
+
 double npc_trading::net_price_adjustment( const Character &buyer, const Character &seller )
 {
     // Adjust the prices based on your social skill.
@@ -209,6 +220,40 @@ int npc_trading::adjusted_price( item const *it, int amount, Character const &bu
     return static_cast<int>( std::ceil( price ) );
 }
 
+static int adjusted_price_role( item const *it, int amount, Character const &buyer,
+                                bool buyer_is_npc, Character const &seller,
+                                bool seller_is_npc )
+{
+    npc const *faction_party = buyer_is_npc ? buyer.as_npc() : seller.as_npc();
+    faction_price_rule const *const fpr = faction_party ? faction_party->get_price_rules( *it ) : nullptr;
+
+    double price = it->price_no_contents( true, fpr != nullptr ? fpr->price : std::nullopt );
+    if( fpr != nullptr ) {
+        price *= fpr->premium;
+        if( seller_is_npc ) {
+            price *= fpr->markup;
+        }
+    }
+    if( it->count_by_charges() && amount >= 0 ) {
+        price *= static_cast<double>( amount ) / it->charges;
+    }
+    if( buyer_is_npc ) {
+        price = buyer.as_npc()->value( *it, price );
+    } else if( seller_is_npc ) {
+        price = seller.as_npc()->value( *it, price );
+    }
+
+    if( fpr != nullptr && fpr->fixed_adj.has_value() ) {
+        double const fixed_adj = fpr->fixed_adj.value();
+        price *= 1 + ( seller_is_npc ? fixed_adj : -fixed_adj );
+    } else {
+        double const adjust = net_price_adjustment_role( buyer, seller, seller_is_npc );
+        price *= 1 + 0.25 * adjust;
+    }
+
+    return static_cast<int>( std::ceil( price ) );
+}
+
 namespace
 {
 int _trading_price( Character const &buyer, Character const &seller, item_location const &it,
@@ -238,6 +283,50 @@ int npc_trading::trading_price( Character const &buyer, Character const &seller,
                                 trade_selector::entry_t const &it )
 {
     return _trading_price( buyer, seller, it.first, it.second );
+}
+
+namespace
+{
+int _trading_price_role( Character const &buyer, bool buyer_is_npc,
+                         Character const &seller, bool seller_is_npc,
+                         item_location const &it, int amount )
+{
+    if( seller_is_npc ) {
+        if( !seller.as_npc()->wants_to_sell( it, 1 ).success() ) {
+            return -1;
+        }
+    } else if( buyer_is_npc ) {
+        if( !buyer.as_npc()->wants_to_buy( *it, 1 ).success() ) {
+            return -1;
+        }
+    }
+    int ret = adjusted_price_role( it.get_item(), amount, buyer, buyer_is_npc,
+                                   seller, seller_is_npc );
+    for( item_pocket const *pk : it->get_standard_pockets() ) {
+        for( item const *pkit : pk->all_items_top() ) {
+            const int child = _trading_price_role(
+                                  buyer, buyer_is_npc, seller, seller_is_npc,
+                                  item_location{ it, const_cast<item *>( pkit ) }, -1 );
+            if( child < 0 ) {
+                return -1;
+            }
+            ret += child;
+        }
+    }
+    return ret;
+}
+} // namespace
+
+int npc_trading::trading_price_player_sells( Character &player, npc &trader,
+        trade_selector::entry_t const &it )
+{
+    return _trading_price_role( trader, true, player, false, it.first, it.second );
+}
+
+int npc_trading::trading_price_player_buys( Character &player, npc &trader,
+        trade_selector::entry_t const &it )
+{
+    return _trading_price_role( player, false, trader, true, it.first, it.second );
 }
 
 void item_pricing::set_values( int ip_count )

@@ -585,6 +585,8 @@ int host_listen_port();
 std::string host_listen_address();
 /// Number of currently connected sessions.
 int host_session_count();
+/// True while the session socket is still registered.
+bool host_session_exists( int sid );
 /// Display names of the currently connected sessions (copy, stable order).
 std::vector<std::string> host_session_names();
 /// Display name of one session (empty when the session is gone).
@@ -720,6 +722,8 @@ void host_draw_help_hint( int row );
 /// DDA MP v4.0a-180: drop all assistance state when hosting stops, so a stale
 /// progress line does not survive into single-player.
 void host_help_shutdown();
+/// Drop all session-avatar bindings and per-sid queues on world teardown.
+void host_avatars_shutdown();
 /// True when `helper` is currently assisting `target`.
 bool is_helping( const Character *helper, const Character *target );
 /// True when `helper` is assisting anyone (used by the round gate: a player
@@ -1101,6 +1105,8 @@ void overlay_end();
 void client_request_snapshot( int view_dx = 0, int view_dy = 0, int view_dz = 0 );
 /// DDA MP v4.0a-94 test hook: post-connect join flow without the dialog.
 void client_bootstrap_session( const std::string &nick );
+/// Drain one host prompt while a client native modal is open (ui redraw hook).
+void client_pump_prompt();
 /// Send an input batch upstream.
 void client_send_keys( const std::vector<key_event> &keys );
 /// DDA MP v4.0a-9: tell the host this client's terminal size (cols x rows) so

@@ -69,6 +69,14 @@ void host_tick_split_regions( const std::function<void( Character & )> &tick );
 /// Drop all split regions (host shutdown). Safe to call when not hosting.
 void host_region_shutdown();
 
+/// DDA MP v4.0a-357: fold split regions back before MAPBUFFER.save(). The
+/// save path treats every submap outside the host's current map as unloaded
+/// and deletes it; a split region's map still points at those submaps.
+void host_prepare_save();
+
+/// Rebuild split regions after MAPBUFFER.save().
+void host_finish_save();
+
 /// True when the session's avatar lives in a second map.
 bool host_session_region_split( int sid );
 

@@ -323,6 +323,10 @@ void avatar::set_mission_mirror( std::vector<mission *> active,
                                  std::vector<mission *> completed,
                                  std::vector<mission *> failed )
 {
+    // DDA MP v4.0a-357: the client attaches temporary mission objects from a
+    // local store to this mirror. Never keep a raw objective pointer into the
+    // previous store; mission_ui may dereference it after the store is gone.
+    active_mission = nullptr;
     active_missions = std::move( active );
     completed_missions = std::move( completed );
     failed_missions = std::move( failed );

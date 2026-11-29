@@ -923,6 +923,16 @@ shared_ptr_fast<uilist_impl> uilist::query( bool loop, int timeout, bool allow_u
             }
             return create_or_get_ui();
         }
+        // A prompt owner was set, so this menu belongs to a remote session.
+        // If the bridge failed (timeout/disconnect), cancel it instead of
+        // falling through to the host's own menu: the host must never answer
+        // the client's question.
+        if( !query_setup() ) {
+            return nullptr;
+        }
+        ret = UILIST_CANCEL;
+        ret_act = "UILIST.QUIT";
+        return create_or_get_ui();
     }
     input_context ctxt = create_main_input_context();
 

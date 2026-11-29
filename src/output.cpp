@@ -857,9 +857,9 @@ bool query_yn( const std::string &text )
     }
 #endif // defined(__ANDROID__)
     if( netplay::host_prompt_owner() != 0 ) {
-        if( auto answer = netplay::host_prompt_query_yn( text ) ) {
-            return *answer;
-        }
+        // DDA MP v4.0a-357: a remote prompt timeout/disconnect must cancel
+        // the client's choice, never fall through to the host's own dialog.
+        return netplay::host_prompt_query_yn( text ).value_or( false );
     }
     const bool force_uc = get_option<bool>( "FORCE_CAPITAL_YN" );
     const auto &allow_key = force_uc ? input_context::disallow_lower_case_or_non_modified_letters

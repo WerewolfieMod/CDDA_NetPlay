@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "activity_actor_definitions.h"
+#include "netplay/netplay.h"
 #include "all_enum_values.h"
 #include "avatar.h"
 #include "basecamp.h"
@@ -2000,6 +2001,15 @@ static std::vector<tripoint_abs_omt> get_overmap_path_to( const tripoint_abs_omt
 static bool try_travel_to_destination( avatar &player_character, const tripoint_abs_omt curs,
                                        const tripoint_abs_omt dest, const bool driving )
 {
+    // DDA MP v4.0a-357: travel is host-authoritative. The client picks the
+    // destination in its native overmap, the host builds the route and runs
+    // ACT_TRAVELLING on the session avatar. Never assign a local mirror
+    // activity: the next status push would silently overwrite it.
+    if( netplay::client_is_connected() ) {
+        netplay::client_send_intent( "travel_start", 0,
+                                     { dest.x(), dest.y(), dest.z(), driving ? 1 : 0 } );
+        return true;
+    }
     std::vector<tripoint_abs_omt> path = player_character.omt_path;
     // No existing path or path does not contain our destination, get a new one!
     if( path.empty() || std::find( path.begin(), path.end(), dest ) == path.end() ) {

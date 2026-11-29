@@ -2764,6 +2764,18 @@ bool npc::is_ally( const Character &p ) const
     if( p.getID() == getID() ) {
         return true;
     }
+    // DDA MP: a session avatar is an npc in the engine, but it is a player for
+    // attitude/ownership checks. Treat it like the local avatar (including the
+    // legacy follower attitude flags) instead of comparing factions only.
+    if( p.is_npc() && netplay::is_session_avatar( *p.as_npc() ) ) {
+        if( my_fac && my_fac->id == faction_your_followers ) {
+            return true;
+        }
+        return attitude == NPCATT_FOLLOW || attitude == NPCATT_LEAD ||
+               attitude == NPCATT_WAIT || mission == NPC_MISSION_ACTIVITY ||
+               mission == NPC_MISSION_TRAVELLING || mission == NPC_MISSION_GUARD_ALLY ||
+               mission == NPC_MISSION_CAMP_RESIDENT || has_companion_mission();
+    }
     if( p.is_avatar() ) {
         if( my_fac && my_fac->id == faction_your_followers ) {
             return true;

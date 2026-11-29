@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include <list>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1166,6 +1168,10 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
  * bound avatar). The frame is always FRAMEW*FRAMEH around the center, so
  * the wire format and the client's renderer need no changes: the client's
  * avatar simply stays painted at the frame's exact center. */
+static std::vector<mission *> &session_missions_for( npc &av );
+static void rebuild_session_missions( npc &av );
+static void clear_session_missions_for( int npc_id );
+
 namespace {
 /* registry helpers are defined in the avatar-registry section below */
 shared_ptr_fast<npc> av_find_npc( int npc_id );
@@ -1886,6 +1892,13 @@ static void av_fix_identity( npc &n )
         // skip it instead of dereferencing an invalid id.
         n.idz = string_id<npc_template>::NULL_ID();
     }
+    // DDA MP v4.0a-357: a remote player belongs to the same player faction as
+    // the host avatar. Without this, vehicles/camps/corpses/followers treat
+    // the client as an outsider (theft prompts, no camp access, hostile
+    // follower checks). set_fac() also retags carried items to your_followers.
+    if( n.get_fac_id() != your_fac ) {
+        n.set_fac( your_fac );
+    }
     // DDA MP v4.0a-343: the session avatar belongs to a player, so books must
     // be identified by reading them instead of inheriting the NPC shortcut.
     n.set_player_identification( true );
@@ -2250,24 +2263,22 @@ static void host_handle_one_avatar_op( const avatar_op &op )
 
         // list request: report the avatar owned by the requesting nick. This
         // is also the self-heal point: if the registry's npc id went stale
-        // but a marked npc exists, re-point the registry entry at it.
+        // or points at a regular NPC with a recycled id, re-point it at the
+        // npc carrying the netplay_avatar:<nick> marker.
         std::vector<avatar_entry> list;
-        for( const av_rec &rec : recs ) {
+        bool healed = false;
+        const std::string marker = "netplay_avatar:" + op.nick;
+        for( av_rec &rec : recs ) {
             if( rec.name != op.nick ) {
                 continue;
             }
             shared_ptr_fast<npc> npc_ptr = av_find_npc( rec.npc_id );
-            if( !av_npc_alive( npc_ptr ) ) {
+            if( !av_npc_alive( npc_ptr ) ||
+                npc_ptr->get_unique_id() != marker ) {
                 npc_ptr = av_find_marked_npc( op.nick );
                 if( npc_ptr ) {
-                    // heal the registry file (the resume/creates read it
-                    // again below)
-                    for( av_rec &fix : recs ) {
-                        if( &fix == &rec ) {
-                            fix.npc_id = npc_ptr->getID().get_value();
-                        }
-                    }
-                    av_registry_save( recs );
+                    rec.npc_id = npc_ptr->getID().get_value();
+                    healed = true;
                 }
             }
             avatar_entry e;
@@ -2284,21 +2295,34 @@ static void host_handle_one_avatar_op( const avatar_op &op )
             }
             list.push_back( e );
         }
+        if( healed ) {
+            av_registry_save( recs );
+        }
         host_send_avatar_reply( op.sid, frame::AVATAR_LIST, encode_avatar_list( list ) );
         return;
     }
 
     if( op.kind == 2 ) {
         // resume: bind this session to an existing living avatar owned by
-        // this nick
-        const av_rec *found = nullptr;
-        for( const av_rec &rec : recs ) {
+        // this nick. Validate the world marker, not just the numeric id: a
+        // rolled-back save can recycle that id onto an ordinary NPC.
+        av_rec *found = nullptr;
+        for( av_rec &rec : recs ) {
             if( rec.name == op.nick ) {
                 found = &rec;
                 break;
             }
         }
-        const shared_ptr_fast<npc> npc_ptr = found ? av_find_npc( found->npc_id ) : nullptr;
+        shared_ptr_fast<npc> npc_ptr = found ? av_find_npc( found->npc_id ) : nullptr;
+        const std::string marker = "netplay_avatar:" + op.nick;
+        if( !av_npc_alive( npc_ptr ) ||
+            npc_ptr->get_unique_id() != marker ) {
+            npc_ptr = av_find_marked_npc( op.nick );
+            if( npc_ptr != nullptr && found != nullptr ) {
+                found->npc_id = npc_ptr->getID().get_value();
+                av_registry_save( recs );
+            }
+        }
         if( found == nullptr || !av_npc_alive( npc_ptr ) ) {
             av_reply_deny( op.sid,
                            string_format( _( "No living avatar for nick \"%s\"." ),
@@ -2310,6 +2334,9 @@ static void host_handle_one_avatar_op( const avatar_op &op )
         av_wake( npc_ptr );
         av_bind_session( op.sid, npc_ptr->getID().get_value() );
         av_speed_cache[op.sid] = npc_ptr->get_speed();
+        // A reconnect has a new sid but the same avatar; rebuild the mission
+        // list from the assigned character so the journal survives the crash.
+        rebuild_session_missions( *npc_ptr );
         if( netplay::mp_diag_enabled() ) {
             if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
                 std::fprintf( f, "avatar resume nick=%s id=%d sid=%d pos=%d,%d\n",
@@ -2374,9 +2401,11 @@ static void host_handle_one_avatar_op( const avatar_op &op )
                     }
                 }
                 if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
-                    std::fprintf( f, "avatar create parts=%d vitals=%d speed=%d nick=%s\n",
+                    std::fprintf( f,
+                                  "avatar create parts=%d vitals=%d speed=%d hp=%d/%d nick=%s\n",
                                   static_cast<int>( parts.size() ), vitals,
-                                  npc_ptr->get_speed(), op.nick.c_str() );
+                                  npc_ptr->get_speed(), npc_ptr->get_hp(),
+                                  npc_ptr->get_hp_max(), op.nick.c_str() );
                     std::fclose( f );
                 }
             }
@@ -2434,8 +2463,15 @@ static void host_handle_one_avatar_op( const avatar_op &op )
         recs.push_back( av_rec{ op.nick, new_id.get_value() } );
         av_registry_save( recs );
         av_wake( npc_ptr );
+        {
+            const auto old_bind = av_sid_to_npc.find( op.sid );
+            if( old_bind != av_sid_to_npc.end() ) {
+                clear_session_missions_for( old_bind->second );
+            }
+        }
         av_bind_session( op.sid, new_id.get_value() );
         av_speed_cache[op.sid] = npc_ptr->get_speed();
+        rebuild_session_missions( *npc_ptr );
         host_send_avatar_reply( op.sid, frame::AVATAR_OK, encode_avatar_text( op.nick ) );
         // DDA MP v4.0a-214: same first-status push as the resume path.
         av_send_status( op.sid );
@@ -2473,15 +2509,18 @@ static void host_pump_avatar_deaths()
             if( dead || mp_death_now - mp_death_dbg > std::chrono::seconds( 5 ) ) {
                 mp_death_dbg = mp_death_now;
                 if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
-                    std::fprintf( f, "death check sid=%d npc=%d buf=%d trk=%d dead=%d\n",
+                    std::fprintf( f,
+                                  "death check sid=%d npc=%d buf=%d trk=%d dead=%d hp=%d\n",
                                   sid, it->second, via_buf ? 1 : 0,
-                                  via_tracker ? 1 : 0, dead ? 1 : 0 );
+                                  via_tracker ? 1 : 0, dead ? 1 : 0,
+                                  npc_ptr ? npc_ptr->get_hp() : -1 );
                     std::fclose( f );
                 }
             }
         }
         if( dead ) {
             av_death_notified[sid] = true;
+            clear_session_missions_for( it->second );
             netplay::host_send_event_to_sid(
                 sid, netplay::fork_text( "You have died." ),
                 netplay::EVENT_DEATH );
@@ -3666,18 +3705,32 @@ static int mp_base_color_index( nc_color c )
  * rides in the item's own variables, so it survives serialization into the
  * client's mirror and the client can name the exact host item while acting.
  * "mp_uid" is excluded from item stacking (item.cpp), so tagging never changes
- * whether two items merge. */
+ * whether two items merge.
+ *
+ * DDA MP v4.0a-357: use the engine's persisted item::uid() (copy-safe and
+ * unique across save/load) and repair duplicates. item::split() and item
+ * copies keep the old custom var, so the second copy of a stack used to keep
+ * the original mp_uid and every later action could address the wrong half. */
 static void mp_tag_character_items( Character &who )
 {
+    static const unsigned long long salt = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count() );
     static unsigned long long seq = 0;
+    std::unordered_set<std::string> seen;
+    const auto fresh_uid = [&]() {
+        return string_format( "mp.%llx.%llu", salt, ++seq );
+    };
     std::function<void( item_location )> tag = [&]( item_location loc ) {
         if( !loc ) {
             return;
         }
-        if( loc->get_var( "mp_uid", std::string() ).empty() ) {
-            loc->set_var( "mp_uid", string_format( "%d.%llu",
-                                                   to_turn<int>( calendar::turn ), ++seq ) );
+        const int64_t engine_uid = loc->uid().get_value();
+        std::string uid = loc->get_var( "mp_uid", std::string() );
+        if( uid.empty() || seen.find( uid ) != seen.end() ) {
+            uid = engine_uid > 0 ? std::to_string( engine_uid ) : fresh_uid();
+            loc->set_var( "mp_uid", uid );
         }
+        seen.insert( uid );
         for( item *child : loc->get_contents().all_items_top() ) {
             if( child != nullptr ) {
                 tag( item_location( loc, child ) );
@@ -3715,7 +3768,10 @@ bool host_send_native_trade( int sid, npc &who, int cost )
     js.member( "npc" );
     who.serialize( js );
     js.end_object();
-    av_trade_pending[sid] = { who.getID(), cost };
+    // DDA MP v4.0a-357: trade_ui previews `owed - cost`; the commit must use
+    // the same opening balance, not just the service cost. The client's
+    // mirrored owed value is never trusted.
+    av_trade_pending[sid] = { who.getID(), who.op_of_u.owed - cost };
     return host_send_event_to_sid( sid, os.str(), EVENT_TRADE_NPC );
 }
 
@@ -4130,7 +4186,8 @@ static item_location mp_find_character_uid( Character &who, const std::string &u
         if( found || !loc ) {
             return;
         }
-        if( loc->get_var( "mp_uid", std::string() ) == uid ) {
+        if( loc->get_var( "mp_uid", std::string() ) == uid ||
+            std::to_string( loc->uid().get_value() ) == uid ) {
             found = loc;
             return;
         }
@@ -4219,6 +4276,10 @@ void host_pump_inventory_actions()
         region_scope scope( sid );
         // Item actions and activity selectors must resolve to the client.
         mp_player_character_scope player_scope( *av );
+        // DDA MP v4.0a-357: item actions such as unload with multiple
+        // gunmods can open a uilist/query; route it to the owning client,
+        // never to the host's screen.
+        mp_prompt_scope prompt_scope( sid );
         // Map-bound actions (drop, spill checks) must see the avatar's own
         // reality bubble, exactly like a movement key does. Keep the shared
         // pointer alive: anchoring can unload/reload tracker entries.
@@ -4922,6 +4983,24 @@ void host_pump_client_actions()
         return;
     }
     host_region_sync();
+    // DDA MP v4.0a-357 test hook: give the host a movement key on a timer so
+    // automated runs advance world turns without touching the OS window.
+    if( const char *test_step = std::getenv( "DDA_MP_TEST_HOST_STEP" );
+        test_step != nullptr && test_step[0] != '\0' ) {
+        static int mp_step_left = std::atoi( test_step );
+        static int mp_step_dir = 0;
+        static auto mp_step_last =
+            std::chrono::steady_clock::now() - std::chrono::seconds( 10 );
+        const auto mp_step_now = std::chrono::steady_clock::now();
+        if( mp_step_left > 0 &&
+            mp_step_now - mp_step_last > std::chrono::seconds( 2 ) ) {
+            mp_step_last = mp_step_now;
+            --mp_step_left;
+            static const int step_dirs[4] = { 2, 4, 1, 3 };
+            netplay::host_push_legacy_key( step_dirs[mp_step_dir % 4] );
+            ++mp_step_dir;
+        }
+    }
     // DDA MP v4.0a-310: the stock engine-start activity finishes outside the
     // command handler; forward its messages once the activity is gone.
     for( auto it = av_start_engine_msg.begin(); it != av_start_engine_msg.end(); ) {
@@ -5903,19 +5982,46 @@ static std::map<int, int> mp_help_pairs; // helper character id -> target charac
 static int mp_help_tick = 0;
 /// DDA MP v4.0a-189: one active network dialogue per client session.
 static std::map<int, std::unique_ptr<dialogue>> mp_dialogues;
-/// DDA MP v4.0a-191: missions assigned to each session avatar. The engine's
-/// mission storage is avatar-only, so the host keeps the per-session list and
-/// streams it as a journal.
+/// DDA MP v4.0a-191/357: missions assigned to each session avatar. Keyed by
+/// the avatar's npc/character id, not by the transport sid: a reconnect gets a
+/// new sid, and a respawn gets a new character. The engine's mission storage
+/// is avatar-only, so the host keeps this list and streams it as a journal.
 static std::map<int, std::vector<mission *>> mp_session_missions;
+
+static std::vector<mission *> &session_missions_for( npc &av )
+{
+    return mp_session_missions[av.getID().get_value()];
+}
+
+/* Rebuild the avatar's list from the engine's active world missions. Used on
+ * bind/resume so a reconnect sees the missions it accepted before the crash. */
+static void rebuild_session_missions( npc &av )
+{
+    std::vector<mission *> &missions = session_missions_for( av );
+    missions.clear();
+    for( mission *m : mission::get_all_active() ) {
+        if( m != nullptr && m->get_assigned_player_id() == av.getID() ) {
+            missions.push_back( m );
+        }
+    }
+}
+
+static void clear_session_missions_for( int npc_id )
+{
+    mp_session_missions.erase( npc_id );
+}
 
 bool host_send_native_missions( int sid )
 {
+    npc *av = av_session_npc( sid );
     std::ostringstream os;
     JsonOut js( os );
     js.start_array();
-    for( mission *m : mp_session_missions[sid] ) {
-        if( m != nullptr ) {
-            m->serialize( js );
+    if( av != nullptr ) {
+        for( mission *m : session_missions_for( *av ) ) {
+            if( m != nullptr ) {
+                m->serialize( js );
+            }
         }
     }
     js.end_array();
@@ -5924,18 +6030,12 @@ bool host_send_native_missions( int sid )
 
 void host_note_session_mission( Character &who, mission *m )
 {
-    if( m == nullptr ) {
+    if( m == nullptr || !who.getID().is_valid() ) {
         return;
     }
-    for( const auto &entry : av_sid_to_npc ) {
-        if( entry.second != who.getID().get_value() ) {
-            continue;
-        }
-        std::vector<mission *> &missions = mp_session_missions[entry.first];
-        if( std::find( missions.begin(), missions.end(), m ) == missions.end() ) {
-            missions.push_back( m );
-        }
-        return;
+    std::vector<mission *> &missions = mp_session_missions[who.getID().get_value()];
+    if( std::find( missions.begin(), missions.end(), m ) == missions.end() ) {
+        missions.push_back( m );
     }
 }
 
@@ -5954,9 +6054,12 @@ void host_remove_session_mission( Character &who, mission *m )
     }
     m->remove_active_world_mission( *m );
 }
-/// DDA MP v4.0a-193: custom barter lists per session.
+/// DDA MP v4.0a-193/357: custom barter lists per session. Never keep a raw
+/// item pointer across the client's think time; resolve the carrier + engine
+/// item uid when the client actually buys or sells.
 struct mp_trade_entry {
-    item *it = nullptr;
+    character_id carrier;
+    std::string uid;
     int price = 0;
     int count = 1;
     bool charge = false;
@@ -5985,6 +6088,39 @@ void host_help_shutdown()
     mp_trade_mode.clear();
     mp_trade_npc_id.clear();
     mp_trade_credit.clear();
+}
+
+/* DDA MP v4.0a-357: drop every per-sid binding and queue. Called when the
+ * host leaves the world (quit/quickload/death) so a recycled npc id from a
+ * newly loaded save can never inherit a still-connected client's session, and
+ * so stale mission/item/menu pointers do not survive the world teardown. */
+void host_avatars_shutdown()
+{
+    av_sid_to_npc.clear();
+    av_death_notified.clear();
+    av_speed_cache.clear();
+    av_repair_pending.clear();
+    av_inv_nodes.clear();
+    av_inv_gen.clear();
+    av_pick_nodes.clear();
+    av_pick_gen.clear();
+    av_pick_tile_gen.clear();
+    av_vehicle_menu_off.clear();
+    av_drive_view_state.clear();
+    av_session_avatar_flow.clear();
+    av_acted_since_tick.clear();
+    av_move_pool.clear();
+    av_start_engine_msg.clear();
+    av_waiting_for_turn.clear();
+    av_trade_pending.clear();
+    mp_dialogues.clear();
+    mp_session_missions.clear();
+    mp_trade_items.clear();
+    mp_trade_mode.clear();
+    mp_trade_npc_id.clear();
+    mp_trade_credit.clear();
+    mp_help_pairs.clear();
+    mp_host_help_hint.clear();
 }
 
 static Character *mp_character_by_id( int id )
@@ -6494,7 +6630,13 @@ static void mp_send_mission_offers( int sid, npc &other )
 static void mp_send_mission_journal( int sid )
 {
     std::string payload;
-    for( mission *m : mp_session_missions[sid] ) {
+    npc *av = av_session_npc( sid );
+    if( av == nullptr ) {
+        netplay::host_send_event_to_sid( sid, fork_text( "No active missions." ),
+                                         static_cast<int>( m_info ) );
+        return;
+    }
+    for( mission *m : session_missions_for( *av ) ) {
         if( m == nullptr ) {
             continue;
         }
@@ -6556,7 +6698,7 @@ static void mp_send_mission_turnins( int sid, npc &av, npc &other )
             candidates.push_back( m );
         }
     };
-    for( mission *m : mp_session_missions[sid] ) {
+    for( mission *m : session_missions_for( av ) ) {
         add_candidate( m );
     }
     for( mission *m : other.chatbin.missions_assigned ) {
@@ -6664,11 +6806,13 @@ static void mp_send_trade_list( int sid, npc &av, npc &other, int mode )
     payload += '\x1f';
     payload += std::to_string( other.cash );
     int shown = 0;
-    const auto add = [&]( item *it, int price ) {
+    const auto add = [&]( Character &carrier, item *it, int price ) {
         if( it == nullptr || shown >= 80 ) {
             return;
         }
-        mp_trade_items[sid].push_back( { it, price, it->count(), it->count_by_charges() } );
+        mp_trade_items[sid].push_back( { carrier.getID(),
+                                         std::to_string( it->uid().get_value() ),
+                                         price, it->count(), it->count_by_charges() } );
         payload += '\x1f';
         payload += std::to_string( shown );
         payload += '\x1e';
@@ -6688,14 +6832,14 @@ static void mp_send_trade_list( int sid, npc &av, npc &other, int mode )
         } ) ) {
             const int price = npc_trading::adjusted_price( it, it->count(), av, other );
             if( price >= 0 && other.wants_to_sell( item_location( other, it ), price ).success() ) {
-                add( it, price );
+                add( other, it, price );
             }
         }
     } else {
         for( item *it : av.inv_dump() ) {
             const int price = npc_trading::adjusted_price( it, it->count(), other, av );
             if( price >= 0 && other.wants_to_buy( *it, price ).success() ) {
-                add( it, price );
+                add( av, it, price );
             }
         }
     }
@@ -6708,15 +6852,17 @@ static void mp_send_trade_list( int sid, npc &av, npc &other, int mode )
     netplay::host_send_event_to_sid( sid, payload, netplay::EVENT_TRADE_LIST );
 }
 
-static bool mp_take_item_part( Character &from, item *it, int amount, item &out )
+static bool mp_take_item_part( Character &from, item_location loc,
+                               int amount, item &out )
 {
+    item *it = loc.get_item();
     if( it == nullptr || amount < 1 ) {
         return false;
     }
     if( it->count_by_charges() ) {
         out = *it;
         if( amount >= it->charges ) {
-            item_location( from, it ).remove_item();
+            loc.remove_item();
         } else {
             out.charges = amount;
             it->charges -= amount;
@@ -6727,7 +6873,7 @@ static bool mp_take_item_part( Character &from, item *it, int amount, item &out 
         return false;
     }
     out = *it;
-    item_location( from, it ).remove_item();
+    loc.remove_item();
     return true;
 }
 
@@ -9757,6 +9903,118 @@ static bool mp_cmd_test_multiclient_verify( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_test_save_pending = false;
+static bool mp_test_save_done = false;
+static int mp_test_save_sid = 0;
+
+static bool mp_cmd_test_save_maps( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    if( mp_test_save_done ) {
+        return true;
+    }
+    if( mp_test_save_pending ) {
+        return true;
+    }
+    // Only a split avatar exercises the region fold. The client retries until
+    // the test teleport has created the region.
+    if( host_session_region( in.sid ) <= 0 ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+            std::fprintf( f, "test save maps not split sid=%d region=%d\n",
+                          in.sid, static_cast<int>( host_session_region( in.sid ) ) );
+            std::fclose( f );
+        }
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "save test: waiting for split region." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    // The handler runs inside a region scope; saving there would free the
+    // region map under the active bubble context. Schedule the save and run
+    // it in host_pump_intents after the scope is gone.
+    mp_test_save_pending = true;
+    mp_test_save_sid = in.sid;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test save maps scheduled sid=%d region=%d\n",
+                      in.sid, static_cast<int>( host_session_region( in.sid ) ) );
+        std::fclose( f );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_uid_split( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    item stack( itype_id( "battery" ), calendar::turn, 10 );
+    item_location first = av->i_add( stack );
+    mp_tag_avatar_items( *av );
+    if( !first || first->charges < 10 ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "uid split fixture failed." ), static_cast<int>( m_bad ) );
+        return true;
+    }
+    const std::string stack_uid = first->get_var( "mp_uid", std::string() );
+    item half = first->split( 5 );
+    const std::string half_uid = half.get_var( "mp_uid", std::string() );
+    // Keep the halves in separate locations: mp_uid is ignored by stacking,
+    // so adding the half back to the inventory would merge it into one stack
+    // and hide the duplicate.
+    item bag( itype_id( "backpack" ), calendar::turn );
+    const bool bag_ok = bag.put_in( half, pocket_type::CONTAINER ).success();
+    item_location bag_loc = bag_ok ? av->i_add( bag ) : item_location();
+    mp_tag_avatar_items( *av );
+    if( !bag_ok || !bag_loc ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "uid split fixture failed." ), static_cast<int>( m_bad ) );
+        return true;
+    }
+    std::set<std::string> seen;
+    int total = 0;
+    bool duplicates = false;
+    std::function<void( item_location )> walk = [&]( item_location loc ) {
+        if( !loc ) {
+            return;
+        }
+        ++total;
+        const std::string uid = loc->get_var( "mp_uid", std::string() );
+        if( uid.empty() || seen.find( uid ) != seen.end() ) {
+            duplicates = true;
+        }
+        seen.insert( uid );
+        for( item *child : loc->get_contents().all_items_top() ) {
+            if( child != nullptr ) {
+                walk( item_location( loc, child ) );
+            }
+        }
+    };
+    for( item *it : av->inv_dump() ) {
+        if( it != nullptr ) {
+            walk( av->is_wielding( *it ) ? av->get_wielded_item() : item_location( *av, it ) );
+        }
+    }
+    const bool inherited = !stack_uid.empty() && stack_uid == half_uid;
+    const bool ok = total >= 2 && !duplicates && !stack_uid.empty();
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test uid split sid=%d total=%d unique=%d inherited=%d ok=%d\n",
+                      in.sid, total, static_cast<int>( seen.size() ),
+                      inherited ? 1 : 0, ok ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "uid split ok=%d total=%d unique=%d",
+                               ok ? 1 : 0, total, static_cast<int>( seen.size() ) ),
+        static_cast<int>( m_info ) );
+    av_send_status( in.sid );
+    return true;
+}
+
 static bool mp_cmd_test_zones_verify( const netplay::intent_request &in )
 {
     if( av_session_npc( in.sid ) == nullptr ) {
@@ -10555,6 +10813,9 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
     if( av == nullptr || in.data.empty() ) {
         return true;
     }
+    // The session avatar is an npc, but it is the player on this side of the
+    // trade. Relationship checks / price rules must see it as get_player_character.
+    mp_player_character_scope player_scope( *av );
     const auto pending = av_trade_pending.find( in.sid );
     if( pending == av_trade_pending.end() ) {
         return true;
@@ -10642,11 +10903,27 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
     }
     int value_you = 0;
     for( const trade_ui::entry_t &e : items_you ) {
-        value_you += npc_trading::trading_price( *who, *av, e );
+        const int price = npc_trading::trading_price_player_sells( *av, *who, e );
+        if( price < 0 ) {
+            netplay::host_send_event_to_sid(
+                in.sid, _( "The trader no longer wants that item." ),
+                static_cast<int>( m_info ) );
+            av_trade_pending.erase( pending );
+            return true;
+        }
+        value_you += price;
     }
     int value_trader = 0;
     for( const trade_ui::entry_t &e : items_trader ) {
-        value_trader += npc_trading::trading_price( *av, *who, e );
+        const int price = npc_trading::trading_price_player_buys( *av, *who, e );
+        if( price < 0 ) {
+            netplay::host_send_event_to_sid(
+                in.sid, _( "The trader no longer sells that item." ),
+                static_cast<int>( m_info ) );
+            av_trade_pending.erase( pending );
+            return true;
+        }
+        value_trader += price;
     }
     const int balance = pending->second.second + value_you - value_trader + delta_bank;
     if( !npc_trading::npc_will_accept_trade( *who, *av, balance ) ) {
@@ -10821,6 +11098,141 @@ static bool mp_cmd_test_trade_buy_verify( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_mission_rebind( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-357 test: missions are keyed by the avatar's character id,
+    // not by the transport sid, and a reconnect rebuilds the journal from the
+    // engine's active assignments. Simulate both without a real reconnect.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    mission *m = nullptr;
+    for( mission *cand : mission::get_all_active() ) {
+        if( cand != nullptr && cand->get_assigned_player_id() == av->getID() ) {
+            m = cand;
+            break;
+        }
+    }
+    bool created = false;
+    if( m == nullptr ) {
+        m = mission::reserve_random( ORIGIN_ANY_NPC, av->pos_abs_omt(), av->getID() );
+        if( m != nullptr ) {
+            mp_mission_player_scope scope( *av );
+            m->assign( *av );
+            created = true;
+        }
+    }
+    if( m == nullptr ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "mission rebind fixture failed." ),
+            static_cast<int>( m_bad ) );
+        return true;
+    }
+    const int mission_id = m->get_id();
+    const int avatar_id = av->getID().get_value();
+    std::vector<mission *> &missions = session_missions_for( *av );
+    if( std::find( missions.begin(), missions.end(), m ) == missions.end() ) {
+        missions.push_back( m );
+    }
+    // A reconnect clears the per-session vector and rebuilds it from the
+    // engine's assignment table.
+    missions.clear();
+    rebuild_session_missions( *av );
+    bool rebuilt = false;
+    for( mission *cand : session_missions_for( *av ) ) {
+        if( cand != nullptr && cand->get_id() == mission_id ) {
+            rebuilt = true;
+            break;
+        }
+    }
+    // Respawn/death cleanup is keyed by the avatar id. Clearing an unrelated
+    // id must not evict this avatar's journal.
+    const int probe_key = -1234567;
+    mp_session_missions[probe_key] = { m };
+    clear_session_missions_for( probe_key );
+    const bool probe_cleared =
+        mp_session_missions.find( probe_key ) == mp_session_missions.end();
+    const bool own_kept = session_missions_for( *av ).size() == 1;
+    const bool attributed = m->get_assigned_player_id() == av->getID();
+    const bool ok = rebuilt && probe_cleared && own_kept && attributed;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test mission rebind sid=%d avatar=%d mission=%d rebuilt=%d "
+                      "probe=%d kept=%d attributed=%d created=%d ok=%d\n",
+                      in.sid, avatar_id, mission_id, rebuilt ? 1 : 0,
+                      probe_cleared ? 1 : 0, own_kept ? 1 : 0,
+                      attributed ? 1 : 0, created ? 1 : 0, ok ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "mission rebind ok=%d", ok ? 1 : 0 ),
+        static_cast<int>( ok ? m_info : m_bad ) );
+    if( created ) {
+        auto &owned = session_missions_for( *av );
+        owned.erase( std::remove( owned.begin(), owned.end(), m ), owned.end() );
+        m->remove_active_world_mission( *m );
+    }
+    return true;
+}
+
+static std::map<int, double> mp_test_body_temp_before;
+
+static bool mp_cmd_test_body_setup( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-357 test: session avatars are skipped by the vanilla NPC
+    // body pass. Mark them scorching; the per-turn tick must cool them down.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    double sum = 0.0;
+    int parts = 0;
+    for( const bodypart_id &bp : av->get_all_body_parts() ) {
+        if( bodypart *part = av->get_part( bp ) ) {
+            part->set_temp_cur( BODYTEMP_SCORCHING );
+            sum += units::to_celsius( part->get_temp_cur() );
+            ++parts;
+        }
+    }
+    mp_test_body_temp_before[in.sid] = sum;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test body setup sid=%d parts=%d sum=%.2f turn=%d\n",
+                      in.sid, parts, sum, to_turn<int>( calendar::turn ) );
+        std::fclose( f );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_body_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    const auto before_it = mp_test_body_temp_before.find( in.sid );
+    const double before = before_it == mp_test_body_temp_before.end() ? 0.0 :
+                          before_it->second;
+    double after = 0.0;
+    for( const bodypart_id &bp : av->get_all_body_parts() ) {
+        if( const bodypart *part = av->get_part( bp ) ) {
+            after += units::to_celsius( part->get_temp_cur() );
+        }
+    }
+    const bool ok = before > 0.0 && after > 0.0 && after < before - 0.01;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test body verify sid=%d before=%.2f after=%.2f turn=%d ok=%d\n",
+                      in.sid, before, after, to_turn<int>( calendar::turn ),
+                      ok ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "body tick ok=%d", ok ? 1 : 0 ),
+        static_cast<int>( ok ? m_info : m_bad ) );
+    av_send_status( in.sid );
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -10840,7 +11252,7 @@ static bool mp_cmd_test_mission_ui_spawn( const netplay::intent_request &in )
         JsonValue jv = json_loader::from_string(
                             R"({"type_id":"MISSION_GET_INHALER","status":"in_progress","target":[0,0,0]})" );
         m->deserialize( jv.get_object() );
-        mp_session_missions[in.sid].push_back( m.get() );
+        session_missions_for( *av ).push_back( m.get() );
         test_missions.push_back( std::move( m ) );
     } catch( ... ) {
         mp_ctrl_log( "test mission ui spawn failed" );
@@ -10949,6 +11361,27 @@ static bool mp_cmd_test_int_prompt( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_prompt_timeout( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-357 test: an unanswered prompt must return cancel to the
+    // caller and must not fall through to a host-side menu.
+    int value = 42;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = query_int( value, true, netplay::fork_text( "Test timeout:" ) );
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - t0 ).count();
+    const bool pass = !ok && value == 42 && ms >= 1000;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test prompt timeout sid=%d ok=%d value=%d ms=%lld pass=%d\n",
+                      in.sid, ok ? 1 : 0, value, ms, pass ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "prompt timeout ok=%d", pass ? 1 : 0 ),
+        static_cast<int>( pass ? m_info : m_bad ) );
+    return true;
+}
+
 static bool mp_cmd_test_spell_cast( const netplay::intent_request &in )
 {
     npc *av = av_session_npc( in.sid );
@@ -11033,6 +11466,9 @@ static bool mp_cmd_autoattack( const netplay::intent_request &in )
         netplay::host_send_event_fmt_to_sid(
             in.sid, "You are incapable of attacking!", {},
             static_cast<int>( m_info ) );
+        if( !netplay::host_avatar_keys_pending() ) {
+            g->mp_anchor_map_on( get_avatar() );
+        }
         return true;
     }
     const item_location weapon = av->get_wielded_item();
@@ -11140,6 +11576,9 @@ static bool mp_cmd_autoattack( const netplay::intent_request &in )
         std::fprintf( f, "autoattack sid=%d targets=%d\n", in.sid,
                       target_count );
         std::fclose( f );
+    }
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
     }
     return true;
 }
@@ -11381,7 +11820,7 @@ static bool mp_cmd_mission_accept( const netplay::intent_request &in )
             }
             other->chatbin.missions.erase( other->chatbin.missions.begin() + idx );
             other->chatbin.missions_assigned.push_back( m );
-            mp_session_missions[in.sid].push_back( m );
+            session_missions_for( *av ).push_back( m );
             if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
                 std::fprintf( f, "mission accept sid=%d npc=%s mission=%s result=ok\n",
                               in.sid, other->get_name().c_str(), m->name().c_str() );
@@ -11454,7 +11893,7 @@ static bool mp_cmd_mission_turnin( const netplay::intent_request &in )
     if( other == nullptr || other == av ) {
         return true;
     }
-    for( mission *m : mp_session_missions[in.sid] ) {
+    for( mission *m : session_missions_for( *av ) ) {
         const bool found = m != nullptr && m->get_id() == uid &&
                            m->get_assigned_player_id() == av->getID();
         if( netplay::mp_diag_enabled() ) {
@@ -11511,6 +11950,49 @@ static bool mp_cmd_mission_turnin( const netplay::intent_request &in )
         }
         mp_send_mission_journal( in.sid );
         break;
+    }
+    return true;
+}
+
+static bool mp_cmd_travel_start( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || in.args.size() < 3 ) {
+        return true;
+    }
+    if( in.args.size() >= 4 && in.args[3] != 0 ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "Driving travel is not available to remote players yet." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    const tripoint_abs_omt dest( in.args[0], in.args[1], in.args[2] );
+    if( dest == av->pos_abs_omt() ) {
+        return true;
+    }
+    overmap_path_params params = overmap_path_params::for_player();
+    static const json_character_flag levitation_flag( "LEVITATION" );
+    if( av->has_flag( levitation_flag ) ) {
+        params.set_cost( oter_travel_cost_type::air, 8 );
+    }
+    const std::vector<tripoint_abs_omt> path =
+        overmap_buffer.get_travel_path( av->pos_abs_omt(), dest, params ).points;
+    if( path.empty() ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "Unable to find a path there." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    av->omt_path = path;
+    av->assign_activity( activity_id( "ACT_TRAVELLING" ) );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+        std::fprintf( f, "travel start sid=%d dest=%d,%d,%d path=%d\n",
+                      in.sid, dest.x(), dest.y(), dest.z(),
+                      static_cast<int>( path.size() ) );
+        std::fclose( f );
     }
     return true;
 }
@@ -11582,10 +12064,19 @@ static bool mp_cmd_trade( const netplay::intent_request &in )
     const int max_amount = entry.charge ? entry.count : 1;
     const int amount = std::clamp(
                            in.args.size() >= 4 ? in.args[3] : 1, 1, max_amount );
+    Character &carrier = in.action == "trade_buy" ? *other : *av;
+    const item_location trade_loc = mp_find_character_uid( carrier, entry.uid );
+    if( !trade_loc ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "That item moved. Reopen the trade." ),
+            static_cast<int>( m_bad ) );
+        mp_send_trade_list( in.sid, *av, *other,
+                            in.action == "trade_buy" ? 0 : 1 );
+        return true;
+    }
     if( in.action == "trade_buy" ) {
-        const int price = entry.charge
-                          ? npc_trading::adjusted_price( entry.it, amount, *av, *other )
-                          : entry.price;
+        const int price = npc_trading::adjusted_price(
+                              trade_loc.get_item(), amount, *av, *other );
         const int credit_used = std::min( price, mp_trade_credit[in.sid] );
         const int pay = price - credit_used;
         if( pay > 0 && av->cash < pay ) {
@@ -11599,11 +12090,12 @@ static bool mp_cmd_trade( const netplay::intent_request &in )
                 static_cast<int>( m_bad ) );
         } else {
             item gift;
-            if( !mp_take_item_part( *other, entry.it, amount, gift ) ) {
+            if( !mp_take_item_part( *other, trade_loc, amount, gift ) ) {
                 netplay::host_send_event_to_sid(
                     in.sid, fork_text( "That item moved. Reopen the trade." ),
                     static_cast<int>( m_bad ) );
             } else {
+                gift.set_owner( *av );
                 av->i_add_or_drop( gift );
                 mp_trade_credit[in.sid] -= credit_used;
                 av->cash -= pay;
@@ -11621,9 +12113,8 @@ static bool mp_cmd_trade( const netplay::intent_request &in )
         }
         mp_send_trade_list( in.sid, *av, *other, 0 );
     } else {
-        const int price = entry.charge
-                          ? npc_trading::adjusted_price( entry.it, amount, *other, *av )
-                          : entry.price;
+        const int price = npc_trading::adjusted_price(
+                              trade_loc.get_item(), amount, *other, *av );
         if( price > 0 && other->cash < price ) {
             if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
                 std::fprintf( f, "trade sell sid=%d price=%d npc_cash=%d cash=%d result=no_money\n",
@@ -11635,11 +12126,12 @@ static bool mp_cmd_trade( const netplay::intent_request &in )
                 static_cast<int>( m_bad ) );
         } else {
             item gift;
-            if( !mp_take_item_part( *av, entry.it, amount, gift ) ) {
+            if( !mp_take_item_part( *av, trade_loc, amount, gift ) ) {
                 netplay::host_send_event_to_sid(
                     in.sid, fork_text( "That item moved. Reopen the trade." ),
                     static_cast<int>( m_bad ) );
             } else {
+                gift.set_owner( *other );
                 other->i_add( gift );
                 av->cash += price;
                 other->cash -= price;
@@ -11656,6 +12148,7 @@ static bool mp_cmd_trade( const netplay::intent_request &in )
         }
         mp_send_trade_list( in.sid, *av, *other, 1 );
     }
+    av_send_status( in.sid );
     return true;
 }
 
@@ -11750,6 +12243,11 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "zones", mp_cmd_zones );
         r.emplace( "zones_commit", mp_cmd_zones_commit );
         r.emplace( "test_zones_verify", mp_cmd_test_zones_verify );
+        r.emplace( "test_uid_split", mp_cmd_test_uid_split );
+        r.emplace( "test_save_maps", mp_cmd_test_save_maps );
+        r.emplace( "test_mission_rebind", mp_cmd_test_mission_rebind );
+        r.emplace( "test_body_setup", mp_cmd_test_body_setup );
+        r.emplace( "test_body_verify", mp_cmd_test_body_verify );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {
@@ -11778,6 +12276,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "craft.all", mp_cmd_craft );
         r.emplace( "test_spell_cast", mp_cmd_test_spell_cast );
         r.emplace( "test_int_prompt", mp_cmd_test_int_prompt );
+        r.emplace( "test_prompt_timeout", mp_cmd_test_prompt_timeout );
         r.emplace( "cast_spell", mp_cmd_cast_spell );
         r.emplace( "mission_journal", mp_cmd_mission_journal );
         r.emplace( "autoattack", mp_cmd_autoattack );
@@ -11789,6 +12288,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "mission_accept", mp_cmd_mission_accept );
         r.emplace( "mission_turnin_list", mp_cmd_mission_turnin_list );
         r.emplace( "mission_turnin", mp_cmd_mission_turnin );
+        r.emplace( "travel_start", mp_cmd_travel_start );
         r.emplace( "trade_list", mp_cmd_trade_list );
         r.emplace( "trade_buy", mp_cmd_trade );
         r.emplace( "trade_sell", mp_cmd_trade );
@@ -11837,6 +12337,33 @@ void host_pump_intents()
                                    in.action ),
             static_cast<int>( m_info ) );
     }
+    // DDA MP v4.0a-357 test: save outside every region scope so the save fold
+    // owns the whole region lifetime.
+    if( mp_test_save_pending ) {
+        mp_test_save_pending = false;
+        const int sid = mp_test_save_sid;
+        const bool ok = g->save();
+        if( ok ) {
+            mp_test_save_done = true;
+        }
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+            std::fprintf( f, "test save maps sid=%d ok=%d regions=%d\n",
+                          sid, ok ? 1 : 0,
+                          static_cast<int>( host_session_count() ) );
+            std::fclose( f );
+        }
+        npc *av = av_session_npc( sid );
+        if( av != nullptr ) {
+            netplay::host_send_event_to_sid(
+                sid, string_format( "test save ok=%d", ok ? 1 : 0 ),
+                static_cast<int>( m_info ) );
+            av_send_status( sid );
+            av_send_session_picture( sid, av->pos_bub(), av );
+            if( !netplay::host_avatar_keys_pending() ) {
+                g->mp_anchor_map_on( get_avatar() );
+            }
+        }
+    }
 }
 
 /* DDA MP v4.0a-216: a session avatar died; inform its client immediately so
@@ -11855,6 +12382,7 @@ void host_notify_avatar_death( int npc_id )
             return;
         }
         av_death_notified[sid] = true;
+        clear_session_missions_for( npc_id );
         netplay::host_send_event_to_sid(
             sid, netplay::fork_text( "You have died." ),
             netplay::EVENT_DEATH );
@@ -11957,6 +12485,28 @@ void host_note_world_turn()
                             std::fprintf( f, "vehicle repair done sid=%d\n", sid );
                             std::fclose( f );
                         }
+                    }
+                }
+            }
+            // DDA MP v4.0a-357: session avatars are skipped by the vanilla
+            // NPC pass, which is the only caller of npc_update_body() /
+            // review_rest(). Without this they never heal, never freeze or
+            // get wet, and their morale can freeze in a split region.
+            if( !av->is_dead() ) {
+                av->npc_update_body();
+                av->review_rest();
+                if( host_session_region_split( sid ) &&
+                    calendar::once_every( 1_minutes ) ) {
+                    av->update_morale();
+                    av->check_and_recover_morale();
+                }
+                // Missions assigned to this avatar are evaluated against this
+                // avatar, not the host (mission::process_all skips them).
+                mp_mission_player_scope mission_scope( *av );
+                const std::vector<mission *> missions = session_missions_for( *av );
+                for( mission *m : missions ) {
+                    if( m != nullptr ) {
+                        m->process( *av );
                     }
                 }
             }

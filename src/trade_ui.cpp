@@ -20,6 +20,7 @@
 #include "item_category.h"
 #include "map.h"
 #include "npc.h"
+#include "netplay/netplay.h"
 #include "npc_opinion.h"
 #include "npctrade.h"
 #include "npctrade_utils.h"
@@ -128,35 +129,42 @@ trade_ui::trade_ui( party_t &you, npc &trader, currency_t cost, std::string titl
       _parties{ &trader, &you }, _title( std::move( title ) )
 
 {
+    const bool mp_client = netplay::client_is_connected();
     _panes[_you]->add_character_items( you );
-    _panes[_you]->add_nearby_items( 1 );
     if( !trader.has_trait( trait_TRADE_BACKEND ) ) {
         _panes[_trader]->add_character_items( trader );
     }
-    if( trader.is_shopkeeper() ) {
-        _panes[_trader]->categorize_map_items( true );
+    // DDA MP v4.0a-357: the host commit resolves items by character + mp_uid;
+    // map/zone/vehicle rows have no character owner yet, so expose only the
+    // two inventories to a netplay client instead of letting the preview
+    // differ from (or abort) the authoritative trade.
+    if( !mp_client ) {
+        _panes[_you]->add_nearby_items( 1 );
+        if( trader.is_shopkeeper() ) {
+            _panes[_trader]->categorize_map_items( true );
 
-        add_fallback_zone( trader );
+            add_fallback_zone( trader );
 
-        zone_manager &zmgr = zone_manager::get_manager();
+            zone_manager &zmgr = zone_manager::get_manager();
 
-        std::unordered_set<tripoint_bub_ms> const src =
-            zmgr.get_point_set_loot( trader.pos_abs(), PICKUP_RANGE, trader.get_fac_id() );
+            std::unordered_set<tripoint_bub_ms> const src =
+                zmgr.get_point_set_loot( trader.pos_abs(), PICKUP_RANGE, trader.get_fac_id() );
 
-        for( tripoint_bub_ms const &pt : src ) {
-            _panes[_trader]->add_map_items( pt );
-            _panes[_trader]->add_vehicle_items( pt );
+            for( tripoint_bub_ms const &pt : src ) {
+                _panes[_trader]->add_map_items( pt );
+                _panes[_trader]->add_vehicle_items( pt );
+            }
+        } else if( !trader.is_player_ally() ) {
+            _panes[_trader]->add_nearby_items( 1 );
         }
-    } else if( !trader.is_player_ally() ) {
-        _panes[_trader]->add_nearby_items( 1 );
-    }
 
-    const map &here = get_map();
+        const map &here = get_map();
 
-    for( const wrapped_vehicle &wv : get_map().get_vehicles() ) {
-        if( wv.v->owner == faction_your_followers ) {
-            for( const tripoint_abs_ms &veh_pt : wv.v->get_points() ) {
-                _panes[_you]->add_vehicle_items( here.get_bub( veh_pt ) );
+        for( const wrapped_vehicle &wv : get_map().get_vehicles() ) {
+            if( wv.v->owner == faction_your_followers ) {
+                for( const tripoint_abs_ms &veh_pt : wv.v->get_points() ) {
+                    _panes[_you]->add_vehicle_items( here.get_bub( veh_pt ) );
+                }
             }
         }
     }

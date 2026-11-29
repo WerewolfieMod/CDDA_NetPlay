@@ -66,7 +66,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-356";
+static constexpr const char *NETPLAY_VERSION = "4.0a-357";
 
 std::string data_manifest_hash()
 {
@@ -1649,6 +1649,9 @@ bool host_start( int port )
 void host_stop()
 {
     set_long_wait( false );
+    // DDA MP v4.0a-357: drop every avatar binding and per-sid queue before
+    // the world can be replaced/reloaded under the connected clients.
+    host_avatars_shutdown();
     // DDA MP v4.0a-180: no assistance survives the session.
     host_help_shutdown();
     // DDA MP v4.0a-142: split regions own extra maps and creature stores.
@@ -1671,6 +1674,12 @@ int host_session_count()
 {
     std::lock_guard<std::mutex> lk( state.sessions_mutex );
     return static_cast<int>( state.id2sock.size() );
+}
+
+bool host_session_exists( int sid )
+{
+    std::lock_guard<std::mutex> lk( state.sessions_mutex );
+    return state.id2sock.find( sid ) != state.id2sock.end();
 }
 
 std::vector<std::string> host_session_names()
@@ -3128,18 +3137,36 @@ bool host_send_overmap_to_sid( int sid, const overmap_block &ob )
 }
 
 /* DDA MP v4.0a-247: generic prompt bridge — host side. */
+/* DDA MP v4.0a-357: prompt text and option labels were limited to 255 bytes
+ * by put_str8(), which truncated long NPC/computer lines and could split a
+ * multi-byte UTF-8 character. Use the 16-bit string form with a UTF-8-safe
+ * prefix; the limit is now 4 KiB rather than 255 B. */
+static std::string mp_prompt_text( const std::string &text )
+{
+    constexpr std::size_t max_bytes = 4096;
+    if( text.size() <= max_bytes ) {
+        return text;
+    }
+    std::size_t cut = max_bytes;
+    while( cut > 0 &&
+           ( static_cast<unsigned char>( text[cut] ) & 0xC0 ) == 0x80 ) {
+        --cut;
+    }
+    return text.substr( 0, cut );
+}
+
 static bool mp_send_prompt_req( int sid, const prompt_request &pr )
 {
     std::vector<char> p;
     put_u16( p, pr.id );
     p.push_back( static_cast<char>( pr.type ) );
-    put_str8( p, pr.text );
+    put_str( p, mp_prompt_text( pr.text ) );
     put_i32( p, pr.selected );
     put_str8( p, pr.value );
     put_i32( p, pr.max_length );
     put_u16( p, static_cast<uint16_t>( std::min<size_t>( pr.entries.size(), 65535 ) ) );
     for( const prompt_entry &e : pr.entries ) {
-        put_str8( p, e.txt );
+        put_str( p, mp_prompt_text( e.txt ) );
         put_i32( p, e.retval );
         p.push_back( static_cast<char>( e.enabled ? 1 : 0 ) );
         put_i32( p, e.key );
@@ -3154,10 +3181,19 @@ static bool mp_send_prompt_req( int sid, const prompt_request &pr )
 
 static std::optional<prompt_answer> mp_wait_prompt_answer( const prompt_request &pr )
 {
-    if( !mp_send_prompt_req( host_prompt_owner(), pr ) ) {
+    const int owner_sid = host_prompt_owner();
+    if( !mp_send_prompt_req( owner_sid, pr ) ) {
         return std::nullopt;
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds( 60 );
+    // DDA MP v4.0a-357 test hook: shorten only the test wait; production
+    // keeps the 60 s prompt timeout.
+    int timeout_s = 60;
+    if( const char *test_timeout = std::getenv( "DDA_MP_TEST_PROMPT_TIMEOUT" );
+        test_timeout != nullptr && test_timeout[0] != '\0' ) {
+        timeout_s = std::max( 1, std::atoi( test_timeout ) );
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds( timeout_s );
     std::unique_lock<std::mutex> lk( state.prompt_mutex );
     while( std::chrono::steady_clock::now() < deadline ) {
         if( state.prompt_cv.wait_for( lk, std::chrono::milliseconds( 500 ), [&] {
@@ -3165,7 +3201,10 @@ static std::optional<prompt_answer> mp_wait_prompt_answer( const prompt_request 
         } ) ) {
             return state.prompt_result;
         }
-        if( host_session_count() == 0 ) {
+        // DDA MP v4.0a-357: abort as soon as the owning session disappears,
+        // instead of blocking the host for the full 60 s. The constant 500 ms
+        // poll means this is detected shortly after the reader unregisters it.
+        if( host_session_count() == 0 || !host_session_exists( owner_sid ) ) {
             return std::nullopt;
         }
     }
@@ -4540,14 +4579,14 @@ static void client_run( socket_t sock )
             prompt_request pr;
             pr.id = r.get_u16();
             pr.type = static_cast<prompt_type>( r.get_u8() );
-            pr.text = r.get_str8();
+            pr.text = r.get_str();
             pr.selected = static_cast<int>( r.get_i32() );
             pr.value = r.get_str8();
             pr.max_length = static_cast<int>( r.get_i32() );
             const uint16_t n = r.get_u16();
             for( uint16_t i = 0; i < n && r.ok; i++ ) {
                 prompt_entry e;
-                e.txt = r.get_str8();
+                e.txt = r.get_str();
                 e.retval = static_cast<int>( r.get_i32() );
                 e.enabled = r.get_u8() != 0;
                 e.key = static_cast<int>( r.get_i32() );
