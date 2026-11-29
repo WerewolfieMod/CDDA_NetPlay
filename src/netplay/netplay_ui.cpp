@@ -9782,6 +9782,42 @@ void run_view_loop()
                                 sent = false;
                             }
                         }
+                    } else if( action_name == "autopilot" ) {
+                        static int mp_ap_phase = 0;
+                        static auto mp_ap_t0 = std::chrono::steady_clock::now();
+                        if( mp_ap_phase == 0 ) {
+                            mp_ap_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
+                            mp_inv_log( "test: autopilot spawn car" );
+                            ++mp_ap_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_ap_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_ap_t0 ).count();
+                            if( mp_ap_phase == 1 && mp_ap_ms > 2500 ) {
+                                netplay::client_send_intent( "vehicle_autopilot", 0, { 0 } );
+                                mp_inv_log( "test: autopilot follow" );
+                                ++mp_ap_phase;
+                                sent = false;
+                            } else if( mp_ap_phase == 2 && mp_ap_ms > 5000 ) {
+                                netplay::client_send_intent( "vehicle_autopilot", 0, { 2 } );
+                                mp_inv_log( "test: autopilot cas" );
+                                ++mp_ap_phase;
+                                sent = false;
+                            } else if( mp_ap_phase == 3 && mp_ap_ms > 7000 ) {
+                                netplay::client_send_intent( "vehicle_autopilot", 0, { 1 } );
+                                mp_inv_log( "test: autopilot stop" );
+                                ++mp_ap_phase;
+                                sent = false;
+                            } else if( mp_ap_phase == 4 && mp_ap_ms > 9000 ) {
+                                mp_inv_log( "test: autopilot done" );
+                                ++mp_ap_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
                     } else if( action_name == "faucet_test" ) {
                         static int mp_faucet_phase = 0;
                         static auto mp_faucet_t0 = std::chrono::steady_clock::now();

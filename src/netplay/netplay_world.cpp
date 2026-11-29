@@ -8239,8 +8239,15 @@ static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
         return true;
     }
     map &here = get_map();
-    const optional_vpart_position vp = here.veh_at( av->pos_bub() );
+    tripoint_bub_ms veh_pos = mp_vehicle_menu_target( in.sid, *av );
+    optional_vpart_position vp = here.veh_at( veh_pos );
     if( !vp ) {
+        vp = here.veh_at( av->pos_bub() );
+    }
+    if( !vp ) {
+        netplay::host_send_event_to_sid(
+            in.sid, netplay::fork_text( "You are not in a vehicle." ),
+            static_cast<int>( m_info ) );
         return true;
     }
     vehicle &veh = vp->vehicle();
