@@ -5700,7 +5700,7 @@ void game::examine( const tripoint_bub_ms &examp, bool with_pickup )
 
     iexamine::part_con( get_avatar(), examp );
     // trap::iexamine will handle the invisible traps.
-    here.tr_at( examp ).examine( examp );
+    here.tr_at( examp ).examine( examp, u );
 
     if( here.has_flag( ter_furn_flag::TFLAG_CONSOLE, examp ) && !u.is_mounted() ) {
         use_computer( examp );

@@ -215,7 +215,7 @@ struct trap {
          * called on the null trap.
          */
         // Implemented for historical reasons in iexamine.cpp
-        void examine( const tripoint_bub_ms &examp ) const;
+        void examine( const tripoint_bub_ms &examp, Character &you ) const;
 
         update_mapgen_id map_regen_target() const;
 

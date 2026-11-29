@@ -1097,6 +1097,20 @@ class npc : public Character
         void set_player_identification( bool value ) {
             player_identification = value;
         }
+        bool uses_player_reading() const {
+            return player_identification;
+        }
+        int identification_version() const {
+            return identification_version_number;
+        }
+        void set_identification_version( int version ) {
+            identification_version_number = version;
+        }
+        void identify_silent( const itype_id &item_id ) {
+            if( player_identification ) {
+                items_identified.insert( item_id );
+            }
+        }
         /**
          * Is the item safe or does the NPC trust you enough?
          * Is not recursive, only checks the item that is the parameter.
@@ -1110,6 +1124,8 @@ class npc : public Character
         ret_val<void> wants_to_buy( const item &/*it*/, int at_price ) const;
 
         bool will_exchange_items_freely() const;
+        /// DDA MP v4.0a-345: explicit player variant for session avatars.
+        bool will_exchange_items_freely( const Character &player ) const;
         int max_credit_extended() const;
         int max_willing_to_owe() const;
 
@@ -1789,7 +1805,11 @@ class npc : public Character
         // session avatars. Ordinary NPCs leave the flag off and keep the
         // vanilla always-identified behavior.
         bool player_identification = false;
+        int identification_version_number = 0;
         std::set<itype_id> items_identified;
+        // DDA MP v4.0a-345: the avatar's scenario is globally stored in
+        // game::scen, so a session NPC needs its own copy to mirror it.
+        std::string netplay_scenario;
         // the weapon we're actually holding when using bionic fake guns
         item real_weapon;
         // the index of the bionics for the fake gun;

@@ -145,6 +145,32 @@ static catacurses::window init_window()
     return catacurses::newwin( height, width, p );
 }
 
+namespace
+{
+/* DDA MP v4.0a-345: console actions must inspect the missions of the character
+ * using the terminal (a session avatar can be an npc), not the host avatar. */
+std::vector<mission *> missions_for( const Character &who )
+{
+    std::vector<mission *> out;
+    for( mission *m : mission::get_all_active() ) {
+        if( m != nullptr && m->get_assigned_player_id() == who.getID() ) {
+            out.push_back( m );
+        }
+    }
+    return out;
+}
+
+bool has_mission_type( const Character &who, const mission_type_id &id )
+{
+    for( mission *m : missions_for( who ) ) {
+        if( m->mission_id() == id ) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 computer_session::computer_session( computer &comp ) : comp( comp ),
     win( init_window() ), left( 1 ), top( 1 ), width( getmaxx( win ) - 2 ),
     height( getmaxy( win ) - 2 )
@@ -309,7 +335,7 @@ static item *pick_estorage( units::ememory can_hold_ememory )
         return it.is_estorage() && it.remaining_ememory() >= can_hold_ememory;
     };
 
-    item_location loc = game_menus::inv::titled_filter_menu( filter, get_avatar(),
+    item_location loc = game_menus::inv::titled_filter_menu( filter, get_player_character(),
                         _( "Choose device:" ) );
     if( loc ) {
         return &*loc;
@@ -960,7 +986,8 @@ void computer_session::action_amigara_start()
 
 void computer_session::action_complete_disable_external_power()
 {
-    for( mission *miss : get_avatar().get_active_missions() ) {
+    Character &pc = get_player_character();
+    for( mission *miss : missions_for( pc ) ) {
         static const mission_type_id commo_2 = mission_MISSION_OLD_GUARD_NEC_COMMO_2;
         if( miss->mission_id() == commo_2 ) {
             print_error( _( "--ACCESS GRANTED--" ) );
@@ -976,20 +1003,20 @@ void computer_session::action_complete_disable_external_power()
 
 void computer_session::action_repeater_mod()
 {
-    avatar &pc = get_avatar();
+    Character &pc = get_player_character();
     static const mission_type_id commo_3 = mission_MISSION_OLD_GUARD_NEC_COMMO_3;
     static const mission_type_id commo_4 = mission_MISSION_OLD_GUARD_NEC_COMMO_4;
     static const mission_type_id repeat = mission_MISSION_OLD_GUARD_REPEATER;
     static const mission_type_id repeatb = mission_MISSION_OLD_GUARD_REPEATER_BEGIN;
     if( pc.has_amount( itype_radio_repeater_mod, 1 ) ) {
-        if( !( pc.has_mission_id( commo_3 ) || pc.has_mission_id( commo_4 ) ||
-               pc.has_mission_id( repeat ) || pc.has_mission_id( repeatb ) ) ) {
+        if( !( has_mission_type( pc, commo_3 ) || has_mission_type( pc, commo_4 ) ||
+               has_mission_type( pc, repeat ) || has_mission_type( pc, repeatb ) ) ) {
             print_error( _( "You wouldn't gain anything from installing this repeater.  "
                             "However, someone else in the wasteland might reward you "
                             "for doing so." ) );
             query_any();
         }
-        for( mission *miss : pc.get_active_missions() ) {
+        for( mission *miss : missions_for( pc ) ) {
             const mission_type_id id = miss->mission_id();
             if( id == commo_3 || id == commo_4 || id == repeat || id == repeatb ) {
                 miss->step_complete( 1 );

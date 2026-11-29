@@ -40,6 +40,7 @@
 #include "item.h"
 #include "item_location.h"
 #include "item_pocket.h"
+#include "magic_teleporter_list.h"
 #include "memory_fast.h"
 #include "monster.h"
 #include "pimpl.h"
@@ -601,6 +602,9 @@ class Character : public Creature, public visitable
 
         const profession *prof;
         std::set<const profession *> hobbies;
+        /// DDA MP v4.0a-345: known translocators are character state, not
+        /// avatar-only; session NPC avatars need them too.
+        teleporter_list translocators;
         void randomize_hobbies();
         void add_random_hobby( std::vector<profession_id> &choices );
 

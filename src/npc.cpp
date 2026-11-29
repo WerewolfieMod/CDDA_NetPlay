@@ -2241,6 +2241,11 @@ bool npc::will_exchange_items_freely() const
     return is_player_ally();
 }
 
+bool npc::will_exchange_items_freely( const Character &player ) const
+{
+    return is_ally( player );
+}
+
 // What's the maximum credit the NPC is willing to extend to the player?
 // This is currently very scrooge-like; NPCs are only likely to extend a few dollars
 // of credit at most.

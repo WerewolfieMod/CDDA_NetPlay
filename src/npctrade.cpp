@@ -264,8 +264,14 @@ void item_pricing::set_values( int ip_count )
 // You must also check if they will accept the trade.
 int npc_trading::calc_npc_owes_you( const npc &np, int your_balance )
 {
+    return calc_npc_owes_you( np, get_player_character(), your_balance );
+}
+
+int npc_trading::calc_npc_owes_you( const npc &np, const Character &player,
+                                    int your_balance )
+{
     // Friends don't hold debts against friends.
-    if( np.will_exchange_items_freely() ) {
+    if( np.will_exchange_items_freely( player ) ) {
         return 0;
     }
 
@@ -284,7 +290,13 @@ int npc_trading::calc_npc_owes_you( const npc &np, int your_balance )
 }
 void npc_trading::update_npc_owed( npc &np, int your_balance, int your_sale_value )
 {
-    np.op_of_u.owed = calc_npc_owes_you( np, your_balance );
+    update_npc_owed( np, get_player_character(), your_balance, your_sale_value );
+}
+
+void npc_trading::update_npc_owed( npc &np, const Character &player, int your_balance,
+                                   int your_sale_value )
+{
+    np.op_of_u.owed = calc_npc_owes_you( np, player, your_balance );
     np.op_of_u.sold += your_sale_value;
 }
 
@@ -303,24 +315,23 @@ bool npc_trading::trade( npc &np, int cost, const std::string &deal )
     np.shop_restock();
     np.drop_invalid_inventory();
 
-    trade_ui tradeui( get_avatar(), np, cost, deal );
+    avatar &player_character = get_avatar();
+    trade_ui tradeui( player_character, np, cost, deal );
     trade_ui::trade_result_t trade_result = tradeui.perform_trade();
     if( !trade_result.traded ) {
         return false;
     }
-    return apply_trade( np, trade_result );
+    return apply_trade( np, player_character, trade_result );
 }
 
-bool npc_trading::apply_trade( npc &np, trade_ui::trade_result_t &trade_result )
+bool npc_trading::apply_trade( npc &np, Character &player_character,
+                               trade_ui::trade_result_t &trade_result )
 {
     if( !trade_result.traded ) {
         return false;
     }
     std::list<item_location *> from_map;
     std::list<item> escrow;
-    // DDA MP v4.0a-341: the scoped character is the session avatar when the
-    // trade is driven by a client; in single-player it is the host avatar.
-    Character &player_character = get_player_character();
     // Movement of items in 3 steps: player to escrow - npc to player - escrow to npc.
     escrow = npc_trading::transfer_items( trade_result.items_you, player_character, np, from_map,
                                           true );
@@ -355,9 +366,9 @@ bool npc_trading::apply_trade( npc &np, trade_ui::trade_result_t &trade_result )
     }
 
     // NPCs will remember debts, to the limit that they'll extend credit or previous debts
-    if( !np.will_exchange_items_freely() ) {
+    if( !np.will_exchange_items_freely( player_character ) ) {
         player_character.cash -= trade_result.delta_bank;
-        update_npc_owed( np, trade_result.balance, trade_result.value_you );
+        update_npc_owed( np, player_character, trade_result.balance, trade_result.value_you );
         player_character.practice( skill_speech, trade_result.value_you / 10000 );
     }
     return true;
@@ -366,7 +377,14 @@ bool npc_trading::apply_trade( npc &np, trade_ui::trade_result_t &trade_result )
 // Will the NPC accept the trade that's currently on offer?
 bool npc_trading::npc_will_accept_trade( npc const &np, int your_balance )
 {
-    return np.will_exchange_items_freely() || your_balance + np.max_credit_extended() >= 0;
+    return npc_will_accept_trade( np, get_player_character(), your_balance );
+}
+
+bool npc_trading::npc_will_accept_trade( npc const &np, const Character &player,
+        int your_balance )
+{
+    return np.will_exchange_items_freely( player ) ||
+           your_balance + np.max_credit_extended() >= 0;
 }
 bool npc_trading::npc_can_fit_items( npc const &np, trade_selector::select_t const &to_trade )
 {

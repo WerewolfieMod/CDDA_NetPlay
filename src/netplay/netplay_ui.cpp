@@ -47,6 +47,8 @@
 #include "sdl_wrappers.h" // GetTicks (view probe timestamps)
 #include "sdltiles.h"     // display_buffer_draw_scope (single-pass client frame)
 #include "game.h"        // g (fat client world data load)
+#include "profession.h"  // client-local profession fallback
+#include "scenario.h"    // get_scenario/set_scenario
 #include "line.h"        // line_to (aim trajectory)
 #include "version.h"     // VERSION for the data manifest
 #include "weather.h"      // host clock/weather for native lighting
@@ -3490,6 +3492,7 @@ static void mp_run_native_trade( const std::string &payload )
         js.member( "dx", dx );
         js.member( "dy", dy );
         js.member( "cost", cost );
+        js.member( "delta_bank", 0 );
         js.member( "you" );
         js.start_array();
         js.start_object();
@@ -3518,6 +3521,7 @@ static void mp_run_native_trade( const std::string &payload )
     js.member( "dx", dx );
     js.member( "dy", dy );
     js.member( "cost", cost );
+    js.member( "delta_bank", result.delta_bank );
     js.member( "you" );
     js.start_array();
     for( const trade_ui::entry_t &e : result.items_you ) {
@@ -6020,12 +6024,8 @@ static void mp_native_apply_avatar_json()
     if( !netplay::client_character_json( json ) || json.empty() ) {
         return;
     }
-    // DDA MP v4.0a-240: the host serializes its session avatar as an npc, so
-    // the payload has no "scenario" member and avatar::load logged an error on
-    // every apply. Fill the cosmetic member in before parsing.
-    if( json[0] == '{' && json.find( "\"scenario\"" ) == std::string::npos ) {
-        json.insert( 1, "\"scenario\":\"evacuee\"," );
-    }
+    // DDA MP v4.0a-345: the host session NPC now carries the avatar's
+    // scenario id, so the mirror no longer needs the old evacuee placeholder.
     static std::string applied;
     if( json == applied ) {
         return;
@@ -6050,9 +6050,27 @@ static void mp_native_apply_avatar_json()
         avatar &you = get_avatar();
         const tripoint_abs_ms keep_pos = you.pos_abs();
         const tripoint_rel_ms keep_off = you.view_offset;
+        // Older session payloads do not carry identity fields. Keep the
+        // client's own created character identity in that case.
+        const profession *keep_prof = you.prof;
+        const std::set<const profession *> keep_hobbies = you.hobbies;
+        const scenario *keep_scenario = get_scenario();
+        const bool has_prof = json.find( "\"profession\"" ) != std::string::npos;
+        const bool has_hobbies = json.find( "\"hobbies\"" ) != std::string::npos;
+        const bool has_scenario = json.find( "\"scenario\"" ) != std::string::npos;
         try {
             JsonValue jv = json_loader::from_string( json );
             you.deserialize( jv.get_object() );
+            if( !has_prof ) {
+                you.prof = keep_prof;
+            }
+            if( !has_hobbies ) {
+                you.hobbies = keep_hobbies;
+            }
+            if( !has_scenario ) {
+                set_scenario( keep_scenario );
+            }
+            you.invalidate_mirror_caches();
             you.setpos( keep_pos, false );
             you.view_offset = keep_off;
             applied = json;

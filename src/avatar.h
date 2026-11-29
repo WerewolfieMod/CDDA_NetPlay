@@ -188,6 +188,8 @@ class avatar : public Character
         void set_mission_mirror( std::vector<mission *> active,
                                  std::vector<mission *> completed,
                                  std::vector<mission *> failed );
+        /// DDA MP v4.0a-345: drop avatar-only caches after a mirror load.
+        void invalidate_mirror_caches();
         std::vector<point_of_interest> get_points_of_interest() const;
         /**
          * Returns the mission that is currently active. Returns null if no mission is active.
@@ -302,8 +304,6 @@ class avatar : public Character
         /** Reassign letter. */
         void reassign_item( item &it, int invlet );
         void reassign_item_cache( item &it, char invlet, bool remove_old );
-
-        teleporter_list translocators;
 
         void upgrade_stat_prompt( const character_stat &stat_name );
         // how many points are available to upgrade via STK

@@ -1,4 +1,5 @@
 #include "avatar.h"
+#include "morale.h"
 
 #include <algorithm>
 #include <array>
@@ -325,6 +326,12 @@ void avatar::set_mission_mirror( std::vector<mission *> active,
     active_missions = std::move( active );
     completed_missions = std::move( completed );
     failed_missions = std::move( failed );
+}
+
+void avatar::invalidate_mirror_caches()
+{
+    morale->invalidate_level();
+    mon_visible = monster_visible_info{};
 }
 
 std::vector<point_of_interest> avatar::get_points_of_interest() const

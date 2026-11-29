@@ -270,7 +270,7 @@ B — это не «ещё несколько intent'ов», а архитект
 | 7 Hotkeys | int вместо input_event | native UI (локальные hotkeys) | P3-4/P3-5/P4-7 |
 | 8 Verified | generation/uid проверки | сохранить, перенести в command framework | P1-5/P1-8 |
 
-Статус на `ddamp-v4.0a-344`: control vehicle закрыт полностью (hotwire, theft/hands/reins, ванильная engine-start activity), стоимость `movement_mode`, stable uid для pickup (подтверждено рантаймом на двух одинаковых предметах с разным damage), range/LOS для `fire`/`reach_attack`/`butcher`, дистанция NPC talk/trade/mission, siphon/faucet fill с выбором контейнера, refuel по выбранной детали/предмету, `query_int` bridge, washing machine/dishwasher и planter (рантайм); пункт 7 (hotkeys) закрыт для bridged-меню полным `input_event`; LOCKPICK pick-only; `e` → `interact_with`-меню → нативный `veh_interact` (проверено скриншотом и снаружи), workbench, `Use <tool>`, smart controller, turret reload, turret aim (single/all/auto) и EOC (проверено рантаймом). P3-5 закрыт по строкам меню. `e` использует нативный direction prompt: клиент подсвечивает клетки через `can_examine_at`, выбранное направление уходит как `examine_at`; host открывает vehicle-меню или выполняет part_con/trap/iexamine и пересылает сообщения. Общее action menu (Enter) считает suggested actions по клиентскому зеркалу, как vanilla; предметное меню — настоящий `game::inventory_item_menu` на mirror с uid-маршрутизацией host-действий. NPC examine открывает нативное меню, Talk идёт через host dialogue с bridged uilist (реплика + ответы). Консоли запускают native `computer_session`, меню и yes/no идут через prompt bridge. Trade — настоящий `trade_ui` на клиенте с NPC-зеркалом и uid-commit на host; mission UI — настоящий `mission_ui` на сериализованных миссиях. Соседняя машина стримится по выбранной клетке (host-скан остаётся fallback). Протокол — v4 с data manifest: HELLO game/netplay, WELCOME mod versions + hash + tileset id, preflight missing/version check, post-load `manifest_check`; ошибки показываются как join error. Prompt bridge: исправлен сброс `uilist` retval (`query_setup`/`clear`), цепочка `uilist → query_int` проверена; `choose_direction` на хосте уходит клиенту как `direction`-prompt и возвращает выбранное смещение (нужно вложенным действиям: tiedown/harness/размещение мебели). Planter: seed-UI и `query_int` отвечаются клиентом, семена уходят в cargo seed drill (`seeds=1 ground=0`); прямой тестовый install теперь обновляет vehicle-кэш карты, как это делает activity-путь. Строки vehicle-меню с host-callback могут помечаться `client_action` и исполняться хостом по индексу; tiedown, harness, capture и bike rack проверены рантаймом. `examine_at` для существ открывает нативные `pet_menu`/`mfriend_menu`/mech/paybot; NPC-диалоги и консоли остаются TODO. EOC-эффекты выполняются на сессионном аватаре; `u_message` в EOC не показывается, потому что talker — NPC.
+Статус на `ddamp-v4.0a-345`: control vehicle закрыт полностью (hotwire, theft/hands/reins, ванильная engine-start activity), стоимость `movement_mode`, stable uid для pickup (подтверждено рантаймом на двух одинаковых предметах с разным damage), range/LOS для `fire`/`reach_attack`/`butcher`, дистанция NPC talk/trade/mission, siphon/faucet fill с выбором контейнера, refuel по выбранной детали/предмету, `query_int` bridge, washing machine/dishwasher и planter (рантайм); пункт 7 (hotkeys) закрыт для bridged-меню полным `input_event`; LOCKPICK pick-only; `e` → `interact_with`-меню → нативный `veh_interact` (проверено скриншотом и снаружи), workbench, `Use <tool>`, smart controller, turret reload, turret aim (single/all/auto) и EOC (проверено рантаймом). P3-5 закрыт по строкам меню. `e` использует нативный direction prompt: клиент подсвечивает клетки через `can_examine_at`, выбранное направление уходит как `examine_at`; host открывает vehicle-меню или выполняет part_con/trap/iexamine и пересылает сообщения. Общее action menu (Enter) считает suggested actions по клиентскому зеркалу, как vanilla; предметное меню — настоящий `game::inventory_item_menu` на mirror с uid-маршрутизацией host-действий. NPC examine открывает нативное меню, Talk идёт через host dialogue с bridged uilist (реплика + ответы). Консоли запускают native `computer_session`, меню и yes/no идут через prompt bridge. Trade — настоящий `trade_ui` на клиенте с NPC-зеркалом и uid-commit на host; mission UI — настоящий `mission_ui` на сериализованных миссиях. Соседняя машина стримится по выбранной клетке (host-скан остаётся fallback). Протокол — v4 с data manifest: HELLO game/netplay, WELCOME mod versions + hash + tileset id, preflight missing/version check, post-load `manifest_check`; ошибки показываются как join error. Prompt bridge: исправлен сброс `uilist` retval (`query_setup`/`clear`), цепочка `uilist → query_int` проверена; `choose_direction` на хосте уходит клиенту как `direction`-prompt и возвращает выбранное смещение (нужно вложенным действиям: tiedown/harness/размещение мебели). Planter: seed-UI и `query_int` отвечаются клиентом, семена уходят в cargo seed drill (`seeds=1 ground=0`); прямой тестовый install теперь обновляет vehicle-кэш карты, как это делает activity-путь. Строки vehicle-меню с host-callback могут помечаться `client_action` и исполняться хостом по индексу; tiedown, harness, capture и bike rack проверены рантаймом. `examine_at` для существ открывает нативные `pet_menu`/`mfriend_menu`/mech/paybot; NPC-диалоги и консоли остаются TODO. EOC-эффекты выполняются на сессионном аватаре; `u_message` в EOC не показывается, потому что talker — NPC.
 
 Аудит состояния персонажа (`ddamp-v4.0a-343`/`344`): HP конечностей, боль, мораль, фокус, навыки/exercise, рецепты и идентификация книг совпадают host/client. `learned_recipes` теперь сохраняется для NPC-сессии, `items_identified` и `player_identification` — per-session у session-аватара; клиент получает набор в зеркале. Найденный stale-cache морали исправлен в 344: `player_morale::load` очищает points и сбрасывает `level_is_valid`, поэтому повторный deserialize пересчитывает уровень. Остальные найденные расхождения — в 9.6.
 
@@ -555,6 +555,7 @@ JSON/mapgen:
 | 2026-11-28 | ddamp-v4.0a-342 | P3-9: native mission UI. Host сериализует миссии сессии; клиент десериализует их, раскладывает по active/completed/failed на mirror-аватаре и открывает настоящий `game::list_missions()`/`mission_ui`; после закрытия векторы очищаются. `ACTION_MISSIONS` теперь идёт этим путём, журнал остался diag-fallback | mission suite: `missions: native open n=1`; `missions: native closed`; `test: mission ui done` |
 | 2026-11-28 | ddamp-v4.0a-343 | P8-1/P1: аудит персонажа. `learned_recipes` перенесён в `Character::store/load` для не-аватаров, чтобы хостовый session-NPC сохранял рецепты и отдавал их клиенту. Идентификация книг стала per-session: у netplay-аватара есть `player_identification` и `items_identified`, `npc_read` сначала опознаёт незнакомую книгу, статус несёт набор клиенту; обычные NPC остаются always-identified. Регрессионный suite `char_parity` сравнивает HP конечности, боль, мораль, фокус, fabrication/exercise, число рецептов и флаг книги до/после опознания | host/client: `arm_l=28/84 hp=952 pain=12 focus=77 fab=3/4567 recipes=1193 wp=1 book=0->1`; мораль host=15, client=0 — stale cache `player_morale::level_is_valid` (не исправлено) |
 | 2026-11-28 | ddamp-v4.0a-344 | P8-1/P1: исправлен stale-cache морали. `player_morale::load()` очищает `points` и сбрасывает `level_is_valid`, поэтому повторный `deserialize` клиентского зеркала пересчитывает уровень, а не отдаёт закэшированный 0 | `char_parity`: host/client `arm_l=28/84 hp=952 pain=12 morale=15 focus=77 fab=3/4567 recipes=1193 wp=1 book=0->1` |
+| 2026-11-29 | ddamp-v4.0a-345 | P1/P8-1: рекомендуемые исправления 10 пунктов. Trade получает явный `Character &player` и `delta_bank`; session-аватары обрабатываются в `host_round_done` через `Character::process_turn()`; профессия/hobbies/scenario и translocators перенесены в Character-состояние; `avatar::invalidate_mirror_caches()` чистит morale/mon_visible/recipes; консольные миссии/e-storage идут через `get_player_character()`/`missions_for`; dialogue mission effects — через acting player; `trap::examine` принимает `Character&`, translocator использует `you`; чтение session-аватара идёт через `player_read`/`player_readma(Character&)`; добавлена миграция идентификации; autoattack больше не запускает host safe mode | `char_parity` PASS: host/client `arm_l=28/84 hp=952 pain=12 morale=15 focus=77 fab=3/4567 recipes=1193 wp=1 book=0->1`; чистая сборка K482 |
 
 ### 9.3. Что протестировано
 
@@ -629,10 +630,10 @@ JSON/mapgen:
 
 ### 9.4. Следующие задачи
 
-1. P3-10: zone manager/autopilot.
-2. P8-2/P4-9: render-матрица и golden screenshots.
-3. P7-4: reconnect и multi-client.
-4. P8-1: добавить suites для zones/reconnect.
+1. P8-1/P1: закрыть остаточные avatar/acting-player leaks из 9.7 (три dispatch-scope, `game::u`, inventory selectors).
+2. P3-10: zone manager/autopilot.
+3. P8-2/P4-9: render-матрица и golden screenshots.
+4. P7-4: reconnect и multi-client.
 5. P8-6: release checklist (после полной играбельной версии).
 
 ### 9.5. Regression matrix
@@ -665,7 +666,7 @@ JSON/mapgen:
 
 ### 9.6. Найденные логические расхождения (не исправлены)
 
-Аудит после `ddamp-v4.0a-343`; по просьбе пользователя зафиксировано без правок. Мораль (пункт 4) исправлена отдельно в `ddamp-v4.0a-344`.
+Аудит после `ddamp-v4.0a-343`. После `ddamp-v4.0a-345` пункты 1, 2, 4, 5, 6, 7, 8, 9 и 10 закрыты; пункт 3 закрыт частично (profession/scenario/hobbies/translocators теперь зеркалятся, followers/POI/calorie diary/snippets остаются локальными). Остаточные проблемы — в 9.7.
 
 | # | Область | Проблема | Последствие |
 |---|---|---|---|
@@ -679,6 +680,28 @@ JSON/mapgen:
 | 8 | Reading | `npc_read()` не умеет martial-arts manuals; `display_messages` требует follower-фракцию и видимость host; `npc::identify()` даёт только первую строку «You skim…» | Клиент не может учить стили из книг, не видит progress/learn-сообщения чтения; меньше информации при опознании |
 | 9 | Migration | У старых netplay-аватаров `items_identified`/`player_identification` не сохранялись | После обновления книги считаются неопознанными до повторного чтения |
 | 10 | Autoattack | `check_safe_mode_allowed()` в `mp_cmd_autoattack` использует host-настройки/аватар | Safe-mode проверка клиента может сработать по host-состоянию |
+
+### 9.7. Остаточные avatar/acting-player leaks (аудит после 345)
+
+Полный отчёт субагента: session `ses_dda12009cffeJq0vliib4MiZW8`. Код не менялся.
+
+| Приоритет | Место | Проблема |
+|---|---|---|
+| High | `netplay_world.cpp:11707` `host_round_done` | `process_activity()` идёт без `mp_player_character_scope`; activity/EOC внутри снова видят host `get_player_character()` |
+| High | `netplay_world.cpp:5507` `ACTION_EXAMINE` | examine-ветка без scope; `iexamine`/trap/computer внутри снова host-bound |
+| High | `netplay_world.cpp:4149` inventory pump | item actions (`U/a/R/D/...`) без scope; unload/recoil/inventory selectors могут уйти на host |
+| High | `iexamine.cpp:5608` `ledge` jump | `g->place_player()` двигает host-аватара вместо `you` |
+| High | `iexamine.cpp:5656` `ledge` glide | `you.as_avatar()->grab()` — для session-NPC `as_avatar()` null → crash |
+| High | `game.cpp:11258` `slip_down`, `:11444` `climb_down_using` | используют `game::u`, `vertical_move`, `on_move_effects`; клиент может уронить/телепортировать host |
+| High | `melee.cpp:1875` `knockback_follow` | `g->place_player(prev_pos)` переносит host при melee-технике клиента |
+| High | `trapfunc.cpp:527` tripwire (ridden) | `player_character`/`g->update_map` — host, а не rider |
+| High | `activity_actor.cpp:6160` `consume_activity_actor::finish` | `get_avatar().consume()` — еду/воду потребляет host |
+| High | `monexamine.cpp:83,211,287`; `iexamine.cpp:711,3647,4528,7312` | inventory selectors (`titled_filter_menu`, `inv_map_splice`, `pickup`) открываются/меняют host-инвентарь |
+| Medium | `computer_session.cpp:1713` `action_emerg_ref_center` | `get_avatar().get_completed_missions()` и assign — host |
+| Medium | `npctalk.cpp` legacy `talk_function::assign_mission`/`lead_to_safety` | legacy-эффекты используют `get_avatar()`; modern bridge их не покрывает |
+| Medium | `condition.cpp:585` `f_u_has_mission`/`f_u_safe_mode_trigger` | условия диалога/EOC читают host missions/mon_visible |
+| Medium | `vehicle.cpp:166` `DefaultRemovePartHandler` | отмена activity/grab у host вместо удаляющего |
+| Low | `vehicle_use.cpp:399` arcade callback | захватывает `get_avatar()` при построении меню; сейчас строка disabled, латентно |
 
 ---
 

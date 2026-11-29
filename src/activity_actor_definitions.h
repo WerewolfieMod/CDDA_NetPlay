@@ -1061,8 +1061,8 @@ class read_activity_actor : public activity_actor
         int learner_id = -1;
 
         // Will return true if activity must be set to null
-        bool player_read( avatar &you );
-        bool player_readma( avatar &you );  // Martial arts book
+        bool player_read( Character &you );
+        bool player_readma( Character &you );  // Martial arts book
         bool npc_read( npc &learner );
 
         bool can_resume_with_internal( const activity_actor &other,

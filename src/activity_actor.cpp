@@ -2236,7 +2236,7 @@ void read_activity_actor::read_book( Character &learner,
     skill_level.readBook( min_ex, max_ex, islotbook->level );
 }
 
-bool read_activity_actor::player_read( avatar &you )
+bool read_activity_actor::player_read( Character &you )
 {
     if( !you.has_identified( book->typeId() ) ) {
         you.identify( *book );
@@ -2385,7 +2385,7 @@ bool read_activity_actor::player_read( avatar &you )
     return false;
 }
 
-bool read_activity_actor::player_readma( avatar &you )
+bool read_activity_actor::player_readma( Character &you )
 {
     // NPCs can't learn martial arts from manuals (yet).
 
@@ -2522,11 +2522,14 @@ void read_activity_actor::finish( player_activity &act, Character &who )
     }
 
     const bool is_mabook = bktype.value() == book_type::martial_art;
-    if( who.is_avatar() ) {
+    const bool player_reader = who.is_avatar() ||
+                               ( who.is_npc() &&
+                                 static_cast<npc &>( who ).uses_player_reading() );
+    if( player_reader ) {
         get_event_bus().send<event_type::reads_book>( who.getID(), book->typeId() );
 
         const bool should_null = is_mabook ?
-                                 player_readma( *who.as_avatar() ) : player_read( *who.as_avatar() );
+                                 player_readma( who ) : player_read( who );
 
         if( should_null ) {
             act.set_to_null();

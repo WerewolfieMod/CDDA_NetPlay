@@ -52,9 +52,13 @@ int adjusted_price( item const *it, int amount, Character const &buyer, Characte
 int trading_price( Character const &buyer, Character const &seller,
                    trade_selector::entry_t const &it );
 int calc_npc_owes_you( const npc &np, int your_balance );
+int calc_npc_owes_you( const npc &np, const Character &player, int your_balance );
 bool npc_will_accept_trade( npc const &np, int your_balance );
+bool npc_will_accept_trade( npc const &np, const Character &player, int your_balance );
 bool npc_can_fit_items( npc const &np, trade_selector::select_t const &to_trade );
 void update_npc_owed( npc &np, int your_balance, int your_sale_value );
+void update_npc_owed( npc &np, const Character &player, int your_balance,
+                      int your_sale_value );
 int cash_to_favor( const npc &, int cash );
 
 std::list<item> transfer_items( trade_selector::select_t &stuff, Character &giver,
@@ -63,8 +67,9 @@ std::list<item> transfer_items( trade_selector::select_t &stuff, Character &give
 double net_price_adjustment( const Character &buyer, const Character &seller );
 bool trade( npc &p, int cost, const std::string &deal );
 /// DDA MP v4.0a-341: apply an already-confirmed trade to the scoped player
-/// character (session avatar) and the NPC.
-bool apply_trade( npc &np, trade_ui::trade_result_t &result );
+/// character (session avatar) and the NPC. v4.0a-345 takes the player
+/// explicitly so a client trade never touches the host avatar.
+bool apply_trade( npc &np, Character &player, trade_ui::trade_result_t &result );
 std::vector<item_pricing> init_selling( npc &p );
 } // namespace npc_trading
 

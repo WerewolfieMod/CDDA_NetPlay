@@ -25,6 +25,7 @@
 #include "type_id.h"
 
 class Character;
+class mission;
 class Creature;
 class npc;
 class item_location;
@@ -741,6 +742,10 @@ bool host_send_event_to_sid( int sid, const std::string &text, int msg_type = 0 
 bool host_send_native_trade( int sid, npc &who, int cost );
 /// DDA MP v4.0a-342: stream this session's missions as JSON for mission_ui.
 bool host_send_native_missions( int sid );
+/// DDA MP v4.0a-345: attach a dialogue-assigned mission to the session that
+/// owns `who`; remove a mission from that session.
+void host_note_session_mission( Character &who, mission *m );
+void host_remove_session_mission( Character &who, mission *m );
 /// DDA MP v4.0a-165: send a formatted event line as msgid + arguments. The
 /// client formats it with ITS translation catalog, so a Russian client reads
 /// the host's messages in Russian even when the host runs in English.

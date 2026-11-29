@@ -1223,7 +1223,27 @@ void Character::load( const JsonObject &data )
     if( !is_avatar() ) {
         data.read( "learned_recipes", *learned_recipes );
         valid_autolearn_skills->clear();
+
+        std::string prof_ident;
+        if( data.read( "profession", prof_ident ) &&
+            string_id<profession>( prof_ident ).is_valid() ) {
+            prof = &string_id<profession>( prof_ident ).obj();
+        }
+        std::vector<string_id<profession>> hobby_ids;
+        if( data.read( "hobbies", hobby_ids ) ) {
+            hobbies.clear();
+            for( const profession_id &hobby : hobby_ids ) {
+                hobbies.insert( &hobby.obj() );
+            }
+        }
     }
+
+    data.read( "translocators", translocators );
+
+    // DDA MP v4.0a-345: the mirror avatar is loaded repeatedly; never reuse
+    // the availability cache from the previous snapshot.
+    cached_recipe_subset->clear();
+    cached_recipe_turn = calendar::turn_zero;
 }
 
 /**
@@ -1460,11 +1480,24 @@ void Character::store( JsonOut &json ) const
     json.end_array();
     json.member( "inactive_eocs", inactive_effect_on_condition_vector );
 
-    // DDA MP v4.0a-343: NPCs can learn recipes too; keep them in the NPC
-    // payload so the client mirror receives the same list as the host.
+    // DDA MP v4.0a-343/345: NPCs can learn recipes too, and a netplay session
+    // avatar must keep its profession/hobbies so the client mirror can show
+    // the real character instead of an anonymous NPC.
     if( !is_avatar() ) {
         json.member( "learned_recipes", *learned_recipes );
+        if( prof != nullptr ) {
+            json.member( "profession", prof->ident() );
+        }
+        if( !hobbies.empty() ) {
+            json.member( "hobbies" );
+            json.start_array();
+            for( const profession *hobby : hobbies ) {
+                json.write( hobby->ident() );
+            }
+            json.end_array();
+        }
     }
+    json.member( "translocators", translocators );
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1555,8 +1588,6 @@ void avatar::store( JsonOut &json ) const
 
     // Player only, snippets they have read at least once.
     json.member( "snippets_read", snippets_read );
-
-    json.member( "translocators", translocators );
 
     // mission stuff
     json.member( "active_mission", active_mission == nullptr ? -1 : active_mission->get_id() );
@@ -1679,8 +1710,6 @@ void avatar::load( const JsonObject &data )
 
     items_identified.clear();
     data.read( "items_identified", items_identified );
-
-    data.read( "translocators", translocators );
 
     std::vector<int> tmpmissions;
     if( data.read( "active_missions", tmpmissions ) ) {
@@ -2213,7 +2242,9 @@ void npc::load( const JsonObject &data )
     // DDA MP v4.0a-343: identification state travels with netplay avatars.
     // The member is also present in an avatar profile passed at creation.
     data.read( "player_identification", player_identification );
+    data.read( "identification_version", identification_version_number );
     data.read( "items_identified", items_identified );
+    data.read( "scenario", netplay_scenario );
     clear_personality_traits();
     generate_personality_traits();
     data.read( "may_activity_occupancy_after_end_items_loc",
@@ -2323,7 +2354,11 @@ void npc::store( JsonOut &json ) const
     json.member( "unique_id", unique_id );
     if( player_identification ) {
         json.member( "player_identification", true );
+        json.member( "identification_version", identification_version_number );
         json.member( "items_identified", items_identified );
+        if( !netplay_scenario.empty() ) {
+            json.member( "scenario", netplay_scenario );
+        }
     }
     json.member( "may_activity_occupancy_after_end_items_loc",
                  may_activity_occupancy_after_end_items_loc );
@@ -4333,10 +4368,10 @@ void player_morale::load( const JsonObject &jsin )
     jsin.allow_omitted_members();
     points.clear();
     jsin.read( "morale", points );
-    // DDA MP v4.0a-344: netplay re-deserializes the mirror avatar every time
-    // the host pushes its state. The cached level must be invalidated or the
-    // client keeps showing the previous morale value.
-    level_is_valid = false;
+    // DDA MP v4.0a-344/345: netplay re-deserializes the mirror avatar every
+    // time the host pushes its state. The cached level must be invalidated or
+    // the client keeps showing the previous morale value.
+    invalidate_level();
 }
 
 void mm_submap::serialize( JsonOut &jsout ) const

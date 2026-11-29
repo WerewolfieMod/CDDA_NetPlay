@@ -5256,7 +5256,7 @@ talk_effect_fun_t::func f_copy_location( const JsonObject &jo, std::string_view 
             }
         }
         // We need to copy the translocator to target omt pos if it exists
-        avatar &player_character = get_avatar();
+        Character &player_character = get_player_character();
         player_character.translocators.copy_translocator( omt_pos, omt_pos_new );
         reality_bubble().invalidate_map_cache( omt_pos_new.z() );
     };
@@ -6198,17 +6198,34 @@ talk_effect_fun_t::func f_set_item_category_spawn_rates( const JsonObject &jo,
     }
 }
 
+namespace
+{
+std::vector<mission *> active_missions_for( const Character &who )
+{
+    std::vector<mission *> out;
+    for( mission *m : mission::get_all_active() ) {
+        if( m != nullptr && m->get_assigned_player_id() == who.getID() ) {
+            out.push_back( m );
+        }
+    }
+    return out;
+}
+} // namespace
+
 talk_effect_fun_t::func f_assign_mission( const JsonObject &jo, std::string_view member,
         std::string_view )
 {
     str_or_var mission_name = get_str_or_var( jo.get_member( member ), member, true );
     dbl_or_var deadline = get_dbl_or_var( jo, "deadline", false );
     return [mission_name, deadline]( dialogue & d ) {
-        avatar &player_character = get_avatar();
+        Character &player_character = get_player_character();
 
         const mission_type_id &mission_type = mission_type_id( mission_name.evaluate( d ) );
         mission *new_mission = mission::reserve_new( mission_type, character_id() );
         new_mission->assign( player_character );
+        if( !player_character.is_avatar() ) {
+            netplay::host_note_session_mission( player_character, new_mission );
+        }
         // mission::assign assigns the type's deadline (which is often 0!), so if we want our specific
         // deadline to be kept, it must always be done after assignment
         const double deadline_dbl = deadline.evaluate( d );
@@ -6230,18 +6247,18 @@ talk_effect_fun_t::func f_finish_mission( const JsonObject &jo, std::string_view
         success = jo.get_bool( "success" );
     }
     return [mission_name, success, step]( dialogue const & d ) {
-        avatar &player_character = get_avatar();
+        Character &player_character = get_player_character();
         const mission_type_id &mission_type = mission_type_id( mission_name.evaluate( d ) );
-        std::vector<mission *> missions = player_character.get_active_missions();
+        std::vector<mission *> missions = active_missions_for( player_character );
 
         for( mission *mission : missions ) {
             if( mission->mission_id() == mission_type ) {
                 if( step.has_value() ) {
                     mission->step_complete( step.value() );
                 } else if( success ) {
-                    mission->wrap_up();
+                    mission->wrap_up( player_character );
                 } else {
-                    mission->fail();
+                    mission->fail( player_character );
                 }
                 break;
             }
@@ -6254,12 +6271,15 @@ talk_effect_fun_t::func f_remove_active_mission( const JsonObject &jo,
 {
     str_or_var mission_name = get_str_or_var( jo.get_member( member ), member, true );
     return [mission_name]( dialogue const & d ) {
-        avatar &player_character = get_avatar();
+        Character &player_character = get_player_character();
         const mission_type_id &mission_type = mission_type_id( mission_name.evaluate( d ) );
-        std::vector<mission *> missions = player_character.get_active_missions();
-        for( mission *mission : missions ) {
+        for( mission *mission : active_missions_for( player_character ) ) {
             if( mission->mission_id() == mission_type ) {
-                player_character.remove_active_mission( *mission );
+                if( avatar *pc = player_character.as_avatar() ) {
+                    pc->remove_active_mission( *mission );
+                } else {
+                    netplay::host_remove_session_mission( player_character, mission );
+                }
                 break;
             }
         }

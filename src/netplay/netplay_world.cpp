@@ -1889,6 +1889,19 @@ static void av_fix_identity( npc &n )
     // DDA MP v4.0a-343: the session avatar belongs to a player, so books must
     // be identified by reading them instead of inheriting the NPC shortcut.
     n.set_player_identification( true );
+    // DDA MP v4.0a-345: avatars saved before identification state existed were
+    // always-identified. Keep their old book knowledge once, then track new
+    // identification normally. Fresh profiles have no unique_id yet here.
+    if( n.identification_version() == 0 ) {
+        if( n.get_unique_id().rfind( "netplay_avatar:", 0 ) == 0 ) {
+            for( const auto &recipe_pair : recipe_dict ) {
+                for( const auto &book_pair : recipe_pair.second.booksets ) {
+                    n.identify_silent( book_pair.first );
+                }
+            }
+        }
+        n.set_identification_version( 1 );
+    }
 }
 
 shared_ptr_fast<npc> av_find_npc( int npc_id )
@@ -5497,7 +5510,7 @@ void host_pump_client_actions()
                     here.ter( p ).obj().examine( *av, p );
                 }
                 if( !here.tr_at( p ).is_null() ) {
-                    here.tr_at( p ).examine( p );
+                    here.tr_at( p ).examine( p, *av );
                 }
                 if( action == ACTION_EXAMINE_AND_PICKUP && !here.i_at( p ).empty() ) {
                     std::vector<tripoint_bub_ms> one{ p };
@@ -5877,6 +5890,39 @@ bool host_send_native_missions( int sid )
     }
     js.end_array();
     return host_send_event_to_sid( sid, os.str(), EVENT_MISSION_NATIVE );
+}
+
+void host_note_session_mission( Character &who, mission *m )
+{
+    if( m == nullptr ) {
+        return;
+    }
+    for( const auto &entry : av_sid_to_npc ) {
+        if( entry.second != who.getID().get_value() ) {
+            continue;
+        }
+        std::vector<mission *> &missions = mp_session_missions[entry.first];
+        if( std::find( missions.begin(), missions.end(), m ) == missions.end() ) {
+            missions.push_back( m );
+        }
+        return;
+    }
+}
+
+void host_remove_session_mission( Character &who, mission *m )
+{
+    if( m == nullptr || m->get_assigned_player_id() != who.getID() ) {
+        return;
+    }
+    for( auto &entry : mp_session_missions ) {
+        std::vector<mission *> &missions = entry.second;
+        const auto it = std::find( missions.begin(), missions.end(), m );
+        if( it != missions.end() ) {
+            missions.erase( it );
+            break;
+        }
+    }
+    m->remove_active_world_mission( *m );
 }
 /// DDA MP v4.0a-193: custom barter lists per session.
 struct mp_trade_entry {
@@ -8332,6 +8378,7 @@ static bool mp_use_computer_at( npc &av, map &here, const tripoint_bub_ms &p )
         return true;
     }
     if( used->eocs.empty() ) {
+        mp_player_character_scope scope( av );
         computer_session( *used ).use();
     } else {
         dialogue d( get_talker_for( av ), get_talker_for( used ) );
@@ -8515,7 +8562,7 @@ static bool mp_cmd_examine_at( const netplay::intent_request &in )
         }
         if( !creature_handled ) {
             iexamine::part_con( *av, p );
-            here.tr_at( p ).examine( p );
+            here.tr_at( p ).examine( p, *av );
             if( here.has_flag( ter_furn_flag::TFLAG_CONSOLE, p ) ) {
                 if( av->is_mounted() ) {
                     av->add_msg_if_player( m_warning,
@@ -10367,6 +10414,9 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
             av_trade_pending.erase( pending );
             return true;
         }
+        // The client is not trusted with an unbounded cash transfer.
+        delta_bank = std::clamp( delta_bank, -std::max( 0, who->cash ),
+                                 std::max( 0, av->cash ) );
         if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
             std::fprintf( f, "trade commit built you=%d trader=%d\n",
                           static_cast<int>( items_you.size() ),
@@ -10394,7 +10444,7 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
         value_trader += npc_trading::trading_price( *av, *who, e );
     }
     const int balance = pending->second.second + value_you - value_trader + delta_bank;
-    if( !npc_trading::npc_will_accept_trade( *who, balance ) ) {
+    if( !npc_trading::npc_will_accept_trade( *who, *av, balance ) ) {
         mp_ctrl_log( string_format( "trade commit reject balance=%d", balance ) );
         netplay::host_send_event_to_sid(
             in.sid, _( "You'll need to offer me more than that." ),
@@ -10421,7 +10471,7 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
     result.value_trader = value_trader;
     result.items_you = std::move( items_you );
     result.items_trader = std::move( items_trader );
-    const bool ok = npc_trading::apply_trade( *who, result );
+    const bool ok = npc_trading::apply_trade( *who, *av, result );
     mp_forward_new_messages( in.sid, msg_before );
     mp_ctrl_log( string_format(
                      "trade commit sid=%d dx=%d dy=%d you=%d trader=%d value=%d/%d "
@@ -10772,9 +10822,10 @@ static bool mp_cmd_autoattack( const netplay::intent_request &in )
         netplay::host_send_event_fmt_to_sid(
             in.sid, "No hostile creature in reach.  Waiting a turn.", {},
             static_cast<int>( m_info ) );
-        if( g->check_safe_mode_allowed() ) {
-            av->pause();
-        }
+        // DDA MP v4.0a-345: safe mode is host/avatar state. A remote client
+        // simply pauses; running the host check here would read g->u and the
+        // host's monster cache.
+        av->pause();
         av_move_pool[in.sid] = 0;
         av->set_moves( 0 );
         av_mark_acted( in.sid );
@@ -10987,7 +11038,16 @@ static bool mp_cmd_dialogue_choice( const netplay::intent_request &in )
         mp_end_dialogue( in.sid, "" );
         return true;
     }
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        mp_end_dialogue( in.sid, "" );
+        return true;
+    }
     dialogue &d = *dit->second;
+    // DDA MP v4.0a-345: effects must resolve "the player" to the client's
+    // session avatar, not to the host avatar.
+    mp_player_character_scope player_scope( *av );
+    mp_mission_player_scope mission_scope( *av );
     talk_response chosen = d.responses[idx];
     if( chosen.mission_selected != nullptr ) {
         d.actor( true )->select_mission( chosen.mission_selected );
@@ -11620,14 +11680,13 @@ void host_note_world_turn()
             // DDA MP v4.0a-142: the turn pass and the status push run in the
             // avatar's region (a split region has its own map and creatures).
             region_scope scope( sid );
-            if( !in_bubble ) {
-                // Per-turn state (body temperature, effects, activity, needs)
-                // is normally advanced by the NPC turn pass; an out-of-bubble
-                // session avatar never gets it, so do the base Character pass
-                // here with the bubble anchored on the avatar.
-                g->mp_anchor_map_on( *av, true );
-                av->Character::process_turn();
-            }
+            // DDA MP v4.0a-345: the vanilla NPC pass skips netplay avatars
+            // (do_turn.cpp) and disconnected avatars must stay frozen. Run the
+            // base Character pass here for every bound session avatar, whether
+            // it is inside the host bubble or outside it, with the bubble
+            // anchored on the avatar so map-bound needs/effects are correct.
+            g->mp_anchor_map_on( *av, true );
+            av->Character::process_turn();
             av_speed_cache[sid] = av->get_speed();
             // Exactly one turn of move points, never an accumulated stock.
             av_move_pool[sid] = av_speed_cache[sid];

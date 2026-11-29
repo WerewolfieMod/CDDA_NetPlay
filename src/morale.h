@@ -42,6 +42,10 @@ class player_morale
         void clear();
         /** Returns overall morale level */
         int get_level() const;
+        /** DDA MP v4.0a-345: drop the cached level after external state load. */
+        void invalidate_level() {
+            level_is_valid = false;
+        }
         /** Ticks down morale counters and removes them */
         void decay( const time_duration &ticks = 1_turns );
         /** Displays morale screen */

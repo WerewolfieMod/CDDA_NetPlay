@@ -802,7 +802,7 @@ void iexamine::translocator( Character &you, const tripoint_bub_ms &examp )
     map &here = get_map();
 
     const tripoint_abs_omt omt_loc( coords::project_to<coords::omt>( here.get_abs( examp ) ) );
-    avatar &player_character = get_avatar();
+    Character &player_character = you;
     const bool activated = player_character.translocators.knows_translocator( omt_loc );
 
     if( here.has_flag_furn( ter_furn_flag::TFLAG_TRANSLOCATOR_GREATER, examp ) ) {
@@ -819,11 +819,7 @@ void iexamine::translocator( Character &you, const tripoint_bub_ms &examp )
 
         switch( menu.ret ) {
             case TELEPORT: {
-                avatar *av = you.as_avatar();
-                if( av == nullptr ) {
-                    return;
-                }
-                av->translocators.translocate( { you.pos_bub() } );
+                you.translocators.translocate( { you.pos_bub() } );
                 break;
             }
             case ADJUST_ACTIVATION: {
@@ -4749,9 +4745,8 @@ void iexamine::shrub_wildveggies( Character &you, const tripoint_bub_ms &examp )
     you.activity.auto_resume = true;
 }
 
-void trap::examine( const tripoint_bub_ms &examp ) const
+void trap::examine( const tripoint_bub_ms &examp, Character &player_character ) const
 {
-    avatar &player_character = get_avatar();
     map &here = get_map();
 
     // If the player can't see the trap, they can't interact with it.
