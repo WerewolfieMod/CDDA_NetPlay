@@ -6910,6 +6910,8 @@ static void mp_send_vehicle_menu_at( int sid, npc &av, const tripoint_bub_ms &p 
                 client_action = "workbench";
             } else if( it._hotkey_action.value() == "EXAMINE_VEHICLE" ) {
                 client_action = "examine_vehicle";
+            } else if( it._hotkey_action.value() == "CONTROL_AUTOPILOT" ) {
+                client_action = "autopilot";
             }
         }
         const bool client_handled = !client_action.empty();
@@ -8230,6 +8232,58 @@ using mp_intent_handler = std::function<bool( const netplay::intent_request & )>
 
 /// DDA MP v4.0a-291: vehicle control commands from the client's native ^ menu.
 /// They share the host's engine calls; only the command id differs.
+static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || in.args.empty() ) {
+        return true;
+    }
+    map &here = get_map();
+    const optional_vpart_position vp = here.veh_at( av->pos_bub() );
+    if( !vp ) {
+        return true;
+    }
+    vehicle &veh = vp->vehicle();
+    g->mp_anchor_map_on( *av, true );
+    {
+        mp_player_character_scope scope( *av );
+        switch( in.args[0] ) {
+            case 0:
+                veh.autopilot_on = true;
+                veh.is_following = true;
+                veh.is_patrolling = false;
+                if( !veh.engine_on ) {
+                    veh.start_engines( here );
+                }
+                break;
+            case 1:
+                veh.autopilot_on = false;
+                veh.is_following = false;
+                veh.is_patrolling = false;
+                veh.stop_engines( here );
+                break;
+            case 2:
+                veh.precollision_on = !veh.precollision_on;
+                break;
+            default:
+                break;
+        }
+    }
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "vehicle autopilot sid=%d mode=%d on=%d follow=%d cas=%d\n",
+                      in.sid, in.args[0], veh.autopilot_on ? 1 : 0,
+                      veh.is_following ? 1 : 0, veh.precollision_on ? 1 : 0 );
+        std::fclose( f );
+    }
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_vehicle_control( const netplay::intent_request &in )
 {
     npc *av = av_session_npc( in.sid );
@@ -11516,6 +11570,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_char_parity_verify", mp_cmd_test_char_parity_verify );
         r.emplace( "mission_ui", mp_cmd_mission_ui );
         r.emplace( "test_mission_ui_spawn", mp_cmd_test_mission_ui_spawn );
+        r.emplace( "vehicle_autopilot", mp_cmd_vehicle_autopilot );
         r.emplace( "vehicle_menu_select", []( const netplay::intent_request &in ) {
             if( in.args.size() >= 2 ) {
                 mp_execute_vehicle_menu( in.sid, in.args[0], in.args[1] );

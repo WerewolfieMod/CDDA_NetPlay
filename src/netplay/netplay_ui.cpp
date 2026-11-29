@@ -4577,6 +4577,20 @@ static void mp_run_turret_aim( int mode = 0 )
  * selected row for this session avatar. Entries that need a host-side modal
  * (examine vehicle, engine control, smart controller, turrets, tools, water,
  * workbench, ...) arrive disabled with an explanation. */
+static void mp_run_vehicle_autopilot_menu()
+{
+    uilist menu;
+    menu.title = _( "Choose action for the autopilot" );
+    menu.addentry( 0, true, 'f', _( "Follow the player" ) );
+    menu.addentry( 1, true, 's', _( "Stop autopilot" ) );
+    menu.addentry( 2, true, 'c', _( "Toggle pre-collision system" ) );
+    menu.query();
+    if( menu.ret >= 0 ) {
+        netplay::client_send_intent( "vehicle_autopilot", 0, { menu.ret } );
+        mp_inv_log( string_format( "action: vehicle autopilot mode=%d", menu.ret ) );
+    }
+}
+
 static void mp_run_vehicle_menu( const std::string &payload )
 {
     int generation = 0;
@@ -4706,6 +4720,8 @@ static void mp_run_vehicle_menu( const std::string &payload )
                 }
             } else if( client_actions[i] == "lockpick" ) {
                 netplay::client_send_intent( "vehicle_lockpick", 0, {} );
+            } else if( client_actions[i] == "autopilot" ) {
+                mp_run_vehicle_autopilot_menu();
             } else if( client_actions[i] == "workbench" ) {
                 mp_run_workbench();
             } else if( client_actions[i] == "smart_engine" ) {
@@ -4784,6 +4800,8 @@ static void mp_run_vehicle_menu( const std::string &payload )
             }
         } else if( ca == "lockpick" ) {
             netplay::client_send_intent( "vehicle_lockpick", 0, {} );
+        } else if( ca == "autopilot" ) {
+            mp_run_vehicle_autopilot_menu();
         } else if( ca == "workbench" ) {
             mp_run_workbench();
         } else if( ca == "smart_engine" ) {
