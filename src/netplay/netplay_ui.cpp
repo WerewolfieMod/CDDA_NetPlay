@@ -3452,12 +3452,19 @@ static void mp_run_mission_journal( const std::string &payload )
  * NPC snapshot; trade_ui runs on the mirror and the chosen uid lists travel
  * back as trade_commit. */
 static std::string mp_test_auto_trade_uid;
+struct mp_remote_trade_view {
+    bool trader_side = false;
+    std::string uid;
+    int price = 0;
+    std::string json;
+};
 static void mp_run_native_trade( const std::string &payload )
 {
     int dx = 0;
     int dy = 0;
     int cost = 0;
     npc trader;
+    std::vector<mp_remote_trade_view> remote;
     try {
         JsonValue jv = json_loader::from_string( payload );
         JsonObject root = jv.get_object();
@@ -3465,6 +3472,16 @@ static void mp_run_native_trade( const std::string &payload )
         dy = root.get_int( "dy" );
         cost = root.get_int( "cost" );
         trader.deserialize( root.get_object( "npc" ) );
+        if( root.has_array( "remote" ) ) {
+            for( JsonObject e : root.get_array( "remote" ) ) {
+                mp_remote_trade_view r;
+                r.trader_side = e.get_int( "side" ) == 0;
+                r.uid = e.get_string( "uid" );
+                r.price = e.get_int( "price" );
+                r.json = e.get_string( "json" );
+                remote.push_back( std::move( r ) );
+            }
+        }
     } catch( const std::exception &e ) {
         mp_inv_log( std::string( "native trade parse error: " ) + e.what() );
         return;
@@ -3472,11 +3489,68 @@ static void mp_run_native_trade( const std::string &payload )
         mp_inv_log( "native trade parse error" );
         return;
     }
-    mp_inv_log( string_format( "native trade: npc=%s dx=%d dy=%d cost=%d",
-                               trader.get_name().c_str(), dx, dy, cost ) );
+    mp_inv_log( string_format( "native trade: npc=%s dx=%d dy=%d cost=%d remote=%d",
+                               trader.get_name().c_str(), dx, dy, cost,
+                               static_cast<int>( remote.size() ) ) );
     if( const char *auto_trade = std::getenv( "DDA_MP_TEST_NATIVE_TRADE_AUTO" );
         auto_trade != nullptr && auto_trade[0] != '\0' ) {
-        if( std::string( auto_trade ) == "buy" ) {
+        const std::string auto_mode( auto_trade );
+        if( auto_mode == "remote_buy" || auto_mode == "remote_sell" ) {
+            const bool trader_side = auto_mode == "remote_buy";
+            const mp_remote_trade_view *pick = nullptr;
+            for( const mp_remote_trade_view &r : remote ) {
+                if( r.trader_side == trader_side && !r.uid.empty() &&
+                    r.json.find( "mp_trade_test" ) != std::string::npos ) {
+                    pick = &r;
+                    break;
+                }
+            }
+            if( pick == nullptr ) {
+                for( const mp_remote_trade_view &r : remote ) {
+                    if( r.trader_side == trader_side && !r.uid.empty() ) {
+                        pick = &r;
+                        break;
+                    }
+                }
+            }
+            if( pick == nullptr ) {
+                mp_inv_log( "native trade auto: no remote row" );
+                return;
+            }
+            std::ostringstream os;
+            JsonOut js( os );
+            js.start_object();
+            js.member( "dx", dx );
+            js.member( "dy", dy );
+            js.member( "cost", cost );
+            js.member( "delta_bank", 0 );
+            js.member( "you" );
+            js.start_array();
+            if( !trader_side ) {
+                js.start_object();
+                js.member( "uid", pick->uid );
+                js.member( "count", 1 );
+                js.end_object();
+            }
+            js.end_array();
+            js.member( "trader" );
+            js.start_array();
+            if( trader_side ) {
+                js.start_object();
+                js.member( "uid", pick->uid );
+                js.member( "count", 1 );
+                js.end_object();
+            }
+            js.end_array();
+            js.end_object();
+            mp_test_auto_trade_uid = pick->uid;
+            netplay::client_send_intent( "trade_commit", 0, {}, os.str() );
+            mp_inv_log( string_format( "native trade auto: remote %s uid=%s",
+                                       trader_side ? "buy" : "sell",
+                                       pick->uid.c_str() ) );
+            return;
+        }
+        if( auto_mode == "buy" ) {
             // Test path: buy one item from the trader, skip the UI.
             std::string uid;
             for( item *it : trader.inv_dump() ) {
@@ -3547,7 +3621,56 @@ static void mp_run_native_trade( const std::string &payload )
         mp_inv_log( string_format( "native trade auto: sell uid=%s", uid.c_str() ) );
         return;
     }
+    // DDA MP v4.0a-358: materialise host-streamed map/vehicle/shop rows on two
+    // scratch tiles, then feed them to the stock trade UI. The host commit
+    // resolves the stable uids against the real locations.
+    map &here = get_map();
+    const tripoint_bub_ms scratch_trader( 2, 2, 0 );
+    const tripoint_bub_ms scratch_you( 2, 3, 0 );
+    struct mp_trade_scratch {
+        map &m;
+        tripoint_bub_ms p;
+        ter_id ter;
+        furn_id furn;
+        ~mp_trade_scratch() {
+            m.i_clear( p );
+            m.ter_set( p, ter );
+            m.furn_set( p, furn );
+        }
+    } guard_trader{ here, scratch_trader, here.ter( scratch_trader ),
+                    here.furn( scratch_trader ) },
+      guard_you{ here, scratch_you, here.ter( scratch_you ), here.furn( scratch_you ) };
+    static const ter_id t_floor( "t_floor" );
+    static const furn_id f_null( "f_null" );
+    static const faction_id faction_your_followers( "your_followers" );
+    for( const tripoint_bub_ms &p : { scratch_trader, scratch_you } ) {
+        here.ter_set( p, t_floor );
+        here.furn_set( p, f_null );
+        here.i_clear( p );
+    }
+    int remote_added = 0;
+    for( const mp_remote_trade_view &r : remote ) {
+        if( r.uid.empty() || r.json.empty() ) {
+            continue;
+        }
+        try {
+            JsonValue jv = json_loader::from_string( r.json );
+            item it;
+            it.deserialize( jv.get_object() );
+            it.set_var( "mp_uid", r.uid );
+            it.set_var( "mp_trade_price", std::to_string( r.price ) );
+            it.set_owner( r.trader_side ? trader.get_fac_id() : faction_your_followers );
+            here.add_item_or_charges( r.trader_side ? scratch_trader : scratch_you,
+                                      it, false );
+            ++remote_added;
+        } catch( ... ) {
+            // Malformed row: keep the rest of the trade usable.
+        }
+    }
+    mp_inv_log( string_format( "native trade: remote rows added=%d", remote_added ) );
     trade_ui ui( get_avatar(), trader, cost, _( "Trade" ) );
+    ui.add_remote_map_items( true, scratch_trader );
+    ui.add_remote_map_items( false, scratch_you );
     const trade_ui::trade_result_t result = ui.perform_trade();
     mp_inv_log( string_format( "native trade: traded=%d balance=%d",
                                result.traded ? 1 : 0, result.balance ) );
@@ -10554,6 +10677,62 @@ void run_view_loop()
                             } else if( mp_tr_phase == 3 && mp_tr_ms > 10000 ) {
                                 mp_inv_log( "test: trade done" );
                                 ++mp_tr_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "trade_remote_test" ) {
+                        static int mp_trr_phase = 0;
+                        static auto mp_trr_t0 = std::chrono::steady_clock::now();
+                        static auto mp_trr_last = std::chrono::steady_clock::now() -
+                                                  std::chrono::seconds( 10 );
+                        const char *mode_env =
+                            std::getenv( "DDA_MP_TEST_TRADE_REMOTE_MODE" );
+                        const int mode = mode_env != nullptr && mode_env[0] != '\0'
+                                         ? std::atoi( mode_env ) : 0;
+                        const auto mp_trr_now = std::chrono::steady_clock::now();
+                        if( mp_trr_phase == 0 ) {
+                            mp_trr_t0 = mp_trr_now;
+                            mp_trr_last = mp_trr_now;
+                            mp_trr_phase = 1;
+                            sent = false;
+                        } else {
+                            const long long mp_trr_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    mp_trr_now - mp_trr_t0 ).count();
+                            if( mp_trr_phase == 1 && mp_trr_ms > 6000 &&
+                                mp_trr_ms < 12000 &&
+                                mp_trr_now - mp_trr_last > std::chrono::seconds( 3 ) ) {
+                                // NPCs can finish loading a few seconds after
+                                // the avatar is ready; setup is idempotent.
+                                mp_trr_last = mp_trr_now;
+                                netplay::client_send_intent(
+                                    "test_trade_remote_setup", 0, { mode } );
+                                mp_inv_log( string_format(
+                                                "test: trade remote setup mode=%d", mode ) );
+                                sent = false;
+                            } else if( mp_trr_phase == 1 && mp_trr_ms > 12000 ) {
+                                if( std::getenv( "DDA_MP_TEST_TRADE_REMOTE" ) == nullptr ) {
+                                    netplay::client_send_intent( "trade_native", 0, { 1, 1 } );
+                                    mp_inv_log( "test: trade remote native" );
+                                } else {
+                                    mp_inv_log( "test: trade remote event from setup" );
+                                }
+                                mp_trr_phase = 2;
+                                sent = false;
+                            } else if( mp_trr_phase == 2 && mp_trr_ms > 16000 ) {
+                                netplay::client_send_intent(
+                                    "test_trade_remote_verify", 0, { 1, 1, mode },
+                                    mp_test_auto_trade_uid );
+                                mp_inv_log( string_format(
+                                                "test: trade remote verify uid=%s",
+                                                mp_test_auto_trade_uid.c_str() ) );
+                                mp_trr_phase = 3;
+                                sent = false;
+                            } else if( mp_trr_phase == 3 && mp_trr_ms > 19000 ) {
+                                mp_inv_log( "test: trade remote done" );
+                                mp_trr_phase = 4;
                                 sent = true;
                             } else {
                                 sent = false;

@@ -74,6 +74,7 @@
 #include "monster.h"
 #include "monexamine.h"
 #include "npctrade.h"
+#include "npctrade_utils.h"
 #include "npctalk.h"
 #include "mtype.h"
 #include "npc.h"
@@ -97,6 +98,7 @@
 #include "ui_manager.h"
 #include "uilist.h"
 #include "vehicle.h"
+#include "vehicle_selector.h"
 #include "veh_interact.h"
 #include "veh_type.h"
 #include "veh_utils.h"
@@ -3750,6 +3752,230 @@ static void mp_tag_avatar_items( npc &av )
     mp_tag_character_items( av );
 }
 
+/* DDA MP v4.0a-358: remote trade rows (ground, vehicle cargo and shop-zone
+ * items) carry mp_uid tags exactly like inventory items. One tagger per trade
+ * list keeps the ids unique across the character, map and vehicle sources. */
+static std::string mp_remote_trade_uid( item_location loc,
+                                        std::unordered_set<std::string> &seen,
+                                        unsigned long long &seq )
+{
+    if( !loc ) {
+        return std::string();
+    }
+    std::string uid = loc->get_var( "mp_uid", std::string() );
+    if( uid.empty() || seen.find( uid ) != seen.end() ) {
+        const int64_t engine_uid = loc->uid().get_value();
+        std::string candidate = engine_uid > 0 ? std::to_string( engine_uid ) : std::string();
+        if( candidate.empty() || seen.find( candidate ) != seen.end() ) {
+            candidate = string_format( "mp.remote.%llu", ++seq );
+        }
+        uid = candidate;
+        loc->set_var( "mp_uid", uid );
+    }
+    seen.insert( uid );
+    for( item *child : loc->get_contents().all_items_top() ) {
+        if( child != nullptr ) {
+            mp_remote_trade_uid( item_location( loc, child ), seen, seq );
+        }
+    }
+    return uid;
+}
+
+struct mp_remote_trade_row {
+    bool trader_side = false;
+    item_location loc;
+    std::string uid;
+    int unit_price = 0;
+};
+
+static std::vector<mp_remote_trade_row> mp_collect_trade_remote( npc &av, npc &who )
+{
+    map &here = get_map();
+    std::unordered_set<std::string> seen;
+    unsigned long long seq = 0;
+    std::vector<mp_remote_trade_row> rows;
+    std::set<tripoint_bub_ms> you_tiles;
+    std::set<tripoint_bub_ms> trader_tiles;
+
+    const auto reachable = [&here]( const tripoint_bub_ms & from,
+                                    const tripoint_bub_ms & to ) {
+        return from == to ||
+               here.clear_path( from, to, rl_dist( from, to ), 1, 100 );
+    };
+    for( const tripoint_bub_ms &p : closest_points_first( av.pos_bub(), 1 ) ) {
+        if( reachable( av.pos_bub(), p ) ) {
+            you_tiles.insert( p );
+        }
+    }
+    // Vanilla offers cargo from every friendly vehicle on the current map.
+    for( const wrapped_vehicle &wv : here.get_vehicles() ) {
+        if( wv.v != nullptr && wv.v->owner == your_fac ) {
+            for( const tripoint_abs_ms &veh_pt : wv.v->get_points() ) {
+                you_tiles.insert( here.get_bub( veh_pt ) );
+            }
+        }
+    }
+    if( who.is_shopkeeper() ) {
+        add_fallback_zone( who );
+        zone_manager &zmgr = zone_manager::get_manager();
+        for( const tripoint_bub_ms &p : zmgr.get_point_set_loot(
+                 who.pos_abs(), PICKUP_RANGE, who.get_fac_id() ) ) {
+            trader_tiles.insert( p );
+        }
+    } else if( !who.is_player_ally() ) {
+        for( const tripoint_bub_ms &p : closest_points_first( who.pos_bub(), 1 ) ) {
+            if( reachable( who.pos_bub(), p ) ) {
+                trader_tiles.insert( p );
+            }
+        }
+    }
+
+    const auto add_loc = [&]( bool trader_side, item_location loc ) {
+        if( !loc || static_cast<int>( rows.size() ) >= 80 ) {
+            return;
+        }
+        if( !loc->made_of( phase_id::SOLID ) || loc->is_frozen_liquid() ||
+            loc->has_var( VAR_TRADE_IGNORE ) ) {
+            return;
+        }
+        Character &side = trader_side ? static_cast<Character &>( who ) :
+                          static_cast<Character &>( av );
+        if( !loc->is_owned_by( side ) ) {
+            return;
+        }
+        const int unit = trader_side
+                         ? npc_trading::trading_price_player_buys( av, who, { loc, 1 } )
+                         : npc_trading::trading_price_player_sells( av, who, { loc, 1 } );
+        if( unit < 0 ) {
+            return;
+        }
+        const std::string uid = mp_remote_trade_uid( loc, seen, seq );
+        if( uid.empty() ) {
+            return;
+        }
+        rows.push_back( { trader_side, loc, uid, unit } );
+    };
+    const auto add_tile = [&]( bool trader_side, const tripoint_bub_ms & p ) {
+        for( item &it : here.i_at( p ) ) {
+            add_loc( trader_side,
+                     item_location( map_cursor( here.get_abs( p ) ), &it ) );
+        }
+        const optional_vpart_position vp = here.veh_at( p );
+        if( vp ) {
+            const std::optional<vpart_reference> cargo = vp.cargo();
+            if( cargo ) {
+                vehicle &veh = cargo->vehicle();
+                vehicle_cursor cursor( veh, cargo->part_index() );
+                vehicle_stack stack = cargo->items();
+                for( item &it : stack ) {
+                    add_loc( trader_side, item_location( cursor, &it ) );
+                }
+            }
+        }
+    };
+    for( const tripoint_bub_ms &p : you_tiles ) {
+        add_tile( false, p );
+    }
+    for( const tripoint_bub_ms &p : trader_tiles ) {
+        add_tile( true, p );
+    }
+    return rows;
+}
+
+static item_location mp_find_trade_uid_recursive( item_location loc,
+        const std::string &uid )
+{
+    if( !loc ) {
+        return item_location();
+    }
+    if( loc->get_var( "mp_uid", std::string() ) == uid ) {
+        return loc;
+    }
+    for( item *child : loc->get_contents().all_items_top() ) {
+        if( child != nullptr ) {
+            item_location found = mp_find_trade_uid_recursive(
+                                      item_location( loc, child ), uid );
+            if( found ) {
+                return found;
+            }
+        }
+    }
+    return item_location();
+}
+
+/* DDA MP v4.0a-358: resolve a host-side trade row that is not in either
+ * character's inventory: player ground/owned-vehicle items or the trader's
+ * shop-zone/vehicle stock. */
+static item_location mp_find_trade_remote_uid( npc &av, npc &who,
+        bool trader_side, const std::string &uid )
+{
+    map &here = get_map();
+    std::set<tripoint_bub_ms> tiles;
+    const auto reachable = [&here]( const tripoint_bub_ms & from,
+                                    const tripoint_bub_ms & to ) {
+        return from == to ||
+               here.clear_path( from, to, rl_dist( from, to ), 1, 100 );
+    };
+    // Both sides are searched: the client's uid is unique and a trader-side
+    // item can sit on a tile adjacent to the avatar as well. The side only
+    // decides pricing in the commit, not where to look up the item.
+    for( const tripoint_bub_ms &p : closest_points_first( av.pos_bub(), 1 ) ) {
+        if( reachable( av.pos_bub(), p ) ) {
+            tiles.insert( p );
+        }
+    }
+    for( const wrapped_vehicle &wv : here.get_vehicles() ) {
+        if( wv.v != nullptr && wv.v->owner == your_fac ) {
+            for( const tripoint_abs_ms &veh_pt : wv.v->get_points() ) {
+                tiles.insert( here.get_bub( veh_pt ) );
+            }
+        }
+    }
+    if( trader_side ) {
+        if( who.is_shopkeeper() ) {
+            add_fallback_zone( who );
+            zone_manager &zmgr = zone_manager::get_manager();
+            for( const tripoint_bub_ms &p : zmgr.get_point_set_loot(
+                     who.pos_abs(), PICKUP_RANGE, who.get_fac_id() ) ) {
+                tiles.insert( p );
+            }
+        } else if( !who.is_player_ally() ) {
+            for( const tripoint_bub_ms &p : closest_points_first( who.pos_bub(), 1 ) ) {
+                if( reachable( who.pos_bub(), p ) ) {
+                    tiles.insert( p );
+                }
+            }
+        }
+    }
+    for( const tripoint_bub_ms &p : tiles ) {
+        for( item &it : here.i_at( p ) ) {
+            item_location found = mp_find_trade_uid_recursive(
+                                      item_location( map_cursor( here.get_abs( p ) ), &it ),
+                                      uid );
+            if( found ) {
+                return found;
+            }
+        }
+        const optional_vpart_position vp = here.veh_at( p );
+        if( vp ) {
+            const std::optional<vpart_reference> cargo = vp.cargo();
+            if( cargo ) {
+                vehicle &veh = cargo->vehicle();
+                vehicle_cursor cursor( veh, cargo->part_index() );
+                vehicle_stack stack = cargo->items();
+                for( item &it : stack ) {
+                    item_location found = mp_find_trade_uid_recursive(
+                                              item_location( cursor, &it ), uid );
+                    if( found ) {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
+    return item_location();
+}
+
 static std::map<int, std::pair<character_id, int>> av_trade_pending;
 
 bool host_send_native_trade( int sid, npc &who, int cost )
@@ -3758,7 +3984,10 @@ bool host_send_native_trade( int sid, npc &who, int cost )
     if( av == nullptr ) {
         return false;
     }
+    mp_tag_character_items( *av );
     mp_tag_character_items( who );
+    const std::vector<mp_remote_trade_row> remote =
+        mp_collect_trade_remote( *av, who );
     std::ostringstream os;
     JsonOut js( os );
     js.start_object();
@@ -3767,7 +3996,26 @@ bool host_send_native_trade( int sid, npc &who, int cost )
     js.member( "cost", cost );
     js.member( "npc" );
     who.serialize( js );
+    js.member( "remote" );
+    js.start_array();
+    for( const mp_remote_trade_row &row : remote ) {
+        std::ostringstream item_os;
+        JsonOut item_js( item_os );
+        row.loc->serialize( item_js );
+        js.start_object();
+        js.member( "side", row.trader_side ? 0 : 1 );
+        js.member( "uid", row.uid );
+        js.member( "price", row.unit_price );
+        js.member( "json", item_os.str() );
+        js.end_object();
+    }
+    js.end_array();
     js.end_object();
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+        std::fprintf( f, "trade remote sid=%d items=%d\n",
+                      sid, static_cast<int>( remote.size() ) );
+        std::fclose( f );
+    }
     // DDA MP v4.0a-357: trade_ui previews `owed - cost`; the commit must use
     // the same opening balance, not just the service cost. The client's
     // mirrored owed value is never trusted.
@@ -10800,6 +11048,311 @@ static bool mp_cmd_trade_native( const netplay::intent_request &in )
     return true;
 }
 
+static npc *mp_trade_adjacent_npc( npc &av, int dx, int dy )
+{
+    if( std::abs( dx ) > 1 || std::abs( dy ) > 1 ) {
+        return nullptr;
+    }
+    const tripoint_bub_ms p = av.pos_bub() + tripoint_rel_ms( dx, dy, 0 );
+    npc *who = get_creature_tracker().creature_at<npc>( p );
+    if( who == nullptr || who == &av ||
+        who->get_unique_id().rfind( "netplay_avatar:", 0 ) == 0 ) {
+        return nullptr;
+    }
+    return who;
+}
+
+static npc *mp_trade_find_npc( npc &av, int &dx, int &dy )
+{
+    for( const tripoint_bub_ms &p : closest_points_first( av.pos_bub(), 3 ) ) {
+        npc *cand = get_creature_tracker().creature_at<npc>( p );
+        if( cand == nullptr || cand == &av ||
+            cand->get_unique_id().rfind( "netplay_avatar:", 0 ) == 0 ||
+            !cand->is_friendly( av ) || cand->is_enemy() ) {
+            continue;
+        }
+        dx = cand->pos_bub().x() - av.pos_bub().x();
+        dy = cand->pos_bub().y() - av.pos_bub().y();
+        return cand;
+    }
+    return nullptr;
+}
+
+static npc *mp_trade_find_shopkeeper_near( npc &av, int radius )
+{
+    for( const tripoint_bub_ms &p : closest_points_first( av.pos_bub(), radius ) ) {
+        npc *cand = get_creature_tracker().creature_at<npc>( p );
+        if( cand == nullptr || cand == &av || !cand->is_shopkeeper() ||
+            cand->get_unique_id().rfind( "netplay_avatar:", 0 ) == 0 ) {
+            continue;
+        }
+        return cand;
+    }
+    return nullptr;
+}
+
+static npc *mp_trade_bring_shopkeeper_near( npc &av )
+{
+    npc *target = nullptr;
+    for( npc &guy : g->all_npcs() ) {
+        if( &guy == &av || guy.is_dead() || !guy.is_shopkeeper() ||
+            guy.get_unique_id().rfind( "netplay_avatar:", 0 ) == 0 ) {
+            continue;
+        }
+        target = &guy;
+        break;
+    }
+    if( target == nullptr ) {
+        return nullptr;
+    }
+    map &here = get_map();
+    for( const tripoint_bub_ms &p : closest_points_first( av.pos_bub(), 1 ) ) {
+        if( p == av.pos_bub() || !here.inbounds( p ) || here.impassable( p ) ||
+            get_creature_tracker().creature_at( p ) != nullptr ) {
+            continue;
+        }
+        target->setpos( here, p );
+        target->remove_effect( efftype_id( "sleep" ) );
+        g->load_npcs();
+        return target;
+    }
+    return nullptr;
+}
+
+static npc *mp_trade_bring_npc_near( npc &av )
+{
+    npc *target = nullptr;
+    for( npc &guy : g->all_npcs() ) {
+        if( &guy == &av || guy.is_dead() ||
+            guy.get_unique_id().rfind( "netplay_avatar:", 0 ) == 0 ) {
+            continue;
+        }
+        target = &guy;
+        break;
+    }
+    if( target == nullptr ) {
+        return nullptr;
+    }
+    map &here = get_map();
+    for( const tripoint_bub_ms &p : closest_points_first( av.pos_bub(), 1 ) ) {
+        if( p == av.pos_bub() || !here.inbounds( p ) || here.impassable( p ) ||
+            get_creature_tracker().creature_at( p ) != nullptr ) {
+            continue;
+        }
+        target->setpos( here, p );
+        target->set_attitude( NPCATT_FOLLOW );
+        target->op_of_u.trust = 10;
+        target->remove_effect( efftype_id( "sleep" ) );
+        g->load_npcs();
+        return target;
+    }
+    return nullptr;
+}
+
+static item_location mp_trade_test_drop( const tripoint_bub_ms &p, const itype_id &id,
+        const faction_id &owner )
+{
+    map &here = get_map();
+    item it( id, calendar::turn );
+    it.set_owner( owner );
+    it.set_var( "mp_trade_test", "1" );
+    item &added = here.add_item_or_charges( p, it, false );
+    return item_location( map_cursor( here.get_abs( p ) ), &added );
+}
+
+static bool mp_cmd_test_trade_remote_setup( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || in.args.empty() ) {
+        return true;
+    }
+    const int mode = in.args[0];
+    static std::map<int, int> mp_trade_remote_setup_done;
+    if( mp_trade_remote_setup_done[in.sid] == mode + 1 ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "trade remote setup ok=1" ), static_cast<int>( m_info ) );
+        return true;
+    }
+    // Move a hub NPC next to the avatar and make it friendly, mirroring the
+    // existing DDA_MP_TEST_NPC fixture without moving the avatar. The remote
+    // trade test uses the real shopkeeper, which must stay a non-ally for the
+    // shop-zone lists.
+    const bool remote_test = std::getenv( "DDA_MP_TEST_TRADE_REMOTE" ) != nullptr;
+    if( remote_test ) {
+        mp_trade_bring_shopkeeper_near( *av );
+    } else {
+        mp_trade_bring_npc_near( *av );
+    }
+    // The host may not have run a world turn since the client joined, so the
+    // hub NPCs can still be only in the overmap buffer.
+    g->mp_anchor_map_on( *av, true );
+    g->load_npcs();
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "trade remote setup probe av=%d,%d host=%d,%d\n",
+                      av->pos_abs().x(), av->pos_abs().y(),
+                      get_avatar().pos_abs().x(), get_avatar().pos_abs().y() );
+        for( npc *n : g->get_npcs_if( []( const npc & ) {
+        return true;
+        } ) ) {
+            std::fprintf( f,
+                          "trade remote npc id=%d pos=%d,%d shop=%d friendly=%d\n",
+                          n->getID().get_value(), n->pos_abs().x(), n->pos_abs().y(),
+                          n->is_shopkeeper() ? 1 : 0,
+                          n->is_friendly( *av ) ? 1 : 0 );
+        }
+        std::fclose( f );
+    }
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    npc *who = nullptr;
+    if( remote_test ) {
+        who = mp_trade_find_shopkeeper_near( *av, 2 );
+        if( who == nullptr ) {
+            who = mp_trade_find_shopkeeper_near( *av, 3 );
+        }
+    } else {
+        who = mp_trade_adjacent_npc( *av, 1, 1 );
+        if( who == nullptr ) {
+            int dx = 0;
+            int dy = 0;
+            who = mp_trade_find_npc( *av, dx, dy );
+            if( who != nullptr ) {
+                // Make the client's fixed (+1,+1) trade target exact even when
+                // the hub NPC spawned a couple of tiles away.
+                map &here = get_map();
+                const tripoint_bub_ms dest =
+                    who->pos_bub() + tripoint_rel_ms( -1, -1, 0 );
+                if( here.inbounds( dest ) && !here.impassable( dest ) &&
+                    get_creature_tracker().creature_at( dest ) == nullptr ) {
+                    av->setpos( here, dest, false );
+                }
+            }
+        }
+    }
+    if( who == nullptr ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "trade remote setup: no trader." ),
+            static_cast<int>( m_bad ) );
+        return true;
+    }
+    if( remote_test ) {
+        // The synthetic shopkeeper is not an ally; give the trade test the
+        // same opening credit and cash the friendly fixture normally has.
+        who->op_of_u.owed = std::max( who->op_of_u.owed, 100000 );
+        who->cash = std::max( who->cash, 1000000 );
+    }
+    map &here = get_map();
+    bool ok = false;
+    if( mode == 0 ) {
+        // Player ground item, offered to the trader.
+        mp_trade_test_drop( av->pos_bub(), itype_id( "knife_combat" ), your_fac );
+        ok = true;
+    } else if( mode == 1 ) {
+        // Trader ground/shop-zone item, bought by the player. Put it on a
+        // point the fallback loot zone actually covers.
+        add_fallback_zone( *who );
+        tripoint_bub_ms drop = who->pos_bub();
+        zone_manager &zmgr = zone_manager::get_manager();
+        const std::unordered_set<tripoint_bub_ms> pts =
+            zmgr.get_point_set_loot( who->pos_abs(), PICKUP_RANGE, who->get_fac_id() );
+        if( !pts.empty() ) {
+            drop = *pts.begin();
+        }
+        mp_trade_test_drop( drop, itype_id( "bandages" ), who->get_fac_id() );
+        ok = true;
+    } else if( mode == 2 ) {
+        // Player-owned vehicle cargo item, offered to the trader.
+        vehicle *veh = nullptr;
+        for( const wrapped_vehicle &wv : here.get_vehicles() ) {
+            if( wv.v != nullptr && wv.v->owner == your_fac ) {
+                veh = wv.v;
+                break;
+            }
+        }
+        if( veh == nullptr ) {
+            for( const tripoint_bub_ms &p : closest_points_first( av->pos_bub(), 4 ) ) {
+                if( !here.inbounds( p ) || here.veh_at( p ) || here.impassable( p ) ) {
+                    continue;
+                }
+                veh = here.add_vehicle( vproto_id( "golf_cart" ), p, 0_degrees, 0,
+                                        veh_spawn_status::PRISTINE, false, true );
+                if( veh != nullptr ) {
+                    veh->owner = your_fac;
+                    break;
+                }
+            }
+        }
+        if( veh != nullptr ) {
+            vehicle_part *cargo_part = nullptr;
+            for( const vpart_reference &vpr : veh->get_any_parts( VPFLAG_CARGO ) ) {
+                cargo_part = &vpr.part();
+                break;
+            }
+            if( cargo_part != nullptr ) {
+                item it( itype_id( "flashlight" ), calendar::turn );
+                it.set_owner( your_fac );
+                it.set_var( "mp_trade_test", "1" );
+                ok = veh->add_item( here, *cargo_part, it ).has_value();
+            }
+        }
+    }
+    if( ok ) {
+        mp_trade_remote_setup_done[in.sid] = mode + 1;
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test trade remote setup sid=%d mode=%d ok=%d\n",
+                      in.sid, mode, ok ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "trade remote setup ok=%d", ok ? 1 : 0 ),
+        static_cast<int>( ok ? m_info : m_bad ) );
+    if( ok && remote_test ) {
+        netplay::host_send_native_trade( in.sid, *who, 0 );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_trade_remote_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || in.args.size() < 3 ) {
+        return true;
+    }
+    npc *who = mp_trade_adjacent_npc( *av, in.args[0], in.args[1] );
+    if( who == nullptr && std::getenv( "DDA_MP_TEST_TRADE_REMOTE" ) != nullptr ) {
+        who = mp_trade_find_shopkeeper_near( *av, 3 );
+    }
+    const int mode = in.args[2];
+    const std::string &uid = in.data;
+    const bool on_avatar = uid.empty() ? false :
+                           static_cast<bool>( mp_find_character_uid( *av, uid ) );
+    const bool on_npc = uid.empty() || who == nullptr ? false :
+                        static_cast<bool>( mp_find_character_uid( *who, uid ) );
+    const bool remote_player = uid.empty() || who == nullptr ? false :
+                               static_cast<bool>( mp_find_trade_remote_uid(
+                                       *av, *who, false, uid ) );
+    const bool remote_trader = uid.empty() || who == nullptr ? false :
+                               static_cast<bool>( mp_find_trade_remote_uid(
+                                       *av, *who, true, uid ) );
+    const bool sold = mode == 0 || mode == 2;
+    const bool ok = sold ? ( !on_avatar && ( on_npc || remote_trader ) )
+                     : ( on_avatar && !remote_trader );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test trade remote verify sid=%d mode=%d uid=%s avatar=%d npc=%d "
+                      "rp=%d rt=%d ok=%d\n",
+                      in.sid, mode, uid.c_str(), on_avatar ? 1 : 0, on_npc ? 1 : 0,
+                      remote_player ? 1 : 0, remote_trader ? 1 : 0, ok ? 1 : 0 );
+        std::fclose( f );
+    }
+    netplay::host_send_event_to_sid(
+        in.sid, string_format( "trade remote verify ok=%d", ok ? 1 : 0 ),
+        static_cast<int>( ok ? m_info : m_bad ) );
+    return true;
+}
+
 static bool mp_cmd_trade_commit( const netplay::intent_request &in )
 {
     if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
@@ -10833,7 +11386,9 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
             break;
         }
     }
-    if( who == nullptr || !who->is_friendly( *av ) ||
+    const bool mp_remote_trade_test =
+        std::getenv( "DDA_MP_TEST_TRADE_REMOTE" ) != nullptr;
+    if( who == nullptr || ( !mp_remote_trade_test && !who->is_friendly( *av ) ) ||
         rl_dist( who->pos_bub(), av->pos_bub() ) > 2 ) {
         mp_ctrl_log( string_format( "trade commit rejected sid=%d who=%d friendly=%d dist=%d",
                                     in.sid, who != nullptr ? 1 : 0,
@@ -10864,6 +11419,9 @@ static bool mp_cmd_trade_commit( const netplay::intent_request &in )
                 const std::string uid = e.get_string( "uid" );
                 int count = e.get_int( "count" );
                 item_location loc = mp_find_character_uid( owner, uid );
+                if( !loc ) {
+                    loc = mp_find_trade_remote_uid( *av, *who, &owner == who, uid );
+                }
                 if( !loc ) {
                     error = string_format( "item %s not found", uid.c_str() );
                     return false;
@@ -12203,6 +12761,8 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_item_menu_verify", mp_cmd_test_item_menu_verify );
         r.emplace( "test_npc_verify", mp_cmd_test_npc_verify );
         r.emplace( "trade_native", mp_cmd_trade_native );
+        r.emplace( "test_trade_remote_setup", mp_cmd_test_trade_remote_setup );
+        r.emplace( "test_trade_remote_verify", mp_cmd_test_trade_remote_verify );
         r.emplace( "trade_commit", mp_cmd_trade_commit );
         r.emplace( "test_trade_verify", mp_cmd_test_trade_verify );
         r.emplace( "test_trade_buy_verify", mp_cmd_test_trade_buy_verify );

@@ -68,6 +68,13 @@ trade_preset::trade_preset( Character const &you, Character const &trader )
 
 bool trade_preset::is_shown( item_location const &loc ) const
 {
+    // DDA MP v4.0a-358: host-streamed remote rows are synthetic scratch-map
+    // copies; ownership and wield checks only make sense for real mirrors.
+    if( loc && loc->has_var( "mp_trade_price" ) ) {
+        return !loc->has_var( VAR_TRADE_IGNORE ) &&
+               inventory_selector_preset::is_shown( loc ) &&
+               loc->made_of( phase_id::SOLID ) && !loc->is_frozen_liquid();
+    }
     return !loc->has_var( VAR_TRADE_IGNORE ) && inventory_selector_preset::is_shown( loc ) &&
            loc->is_owned_by( _u ) && loc->made_of( phase_id::SOLID ) && !loc->is_frozen_liquid() &&
            ( !_u.is_wielding( *loc ) || !loc->has_flag( json_flag_NO_UNWIELD ) );
@@ -75,6 +82,11 @@ bool trade_preset::is_shown( item_location const &loc ) const
 
 std::string trade_preset::get_denial( const item_location &loc ) const
 {
+    // DDA MP v4.0a-358: remote rows were already accepted by the host; the
+    // mirror NPC must not second-guess them.
+    if( loc && loc->has_var( "mp_trade_price" ) ) {
+        return std::string();
+    }
     int const price = npc_trading::trading_price( _trader, _u, { loc, 1 } );
 
     if( _u.is_npc() ) {
@@ -134,10 +146,9 @@ trade_ui::trade_ui( party_t &you, npc &trader, currency_t cost, std::string titl
     if( !trader.has_trait( trait_TRADE_BACKEND ) ) {
         _panes[_trader]->add_character_items( trader );
     }
-    // DDA MP v4.0a-357: the host commit resolves items by character + mp_uid;
-    // map/zone/vehicle rows have no character owner yet, so expose only the
-    // two inventories to a netplay client instead of letting the preview
-    // differ from (or abort) the authoritative trade.
+    // DDA MP v4.0a-358: character rows come from the two mirrors; map/zone/
+    // vehicle rows are streamed by the host and materialised on scratch tiles
+    // by mp_run_native_trade. Never populate them from the client's local map.
     if( !mp_client ) {
         _panes[_you]->add_nearby_items( 1 );
         if( trader.is_shopkeeper() ) {
@@ -191,6 +202,11 @@ trade_ui::trade_ui( party_t &you, npc &trader, currency_t cost, std::string titl
         _draw_header();
         wnoutrefresh( _header_w );
     } );
+}
+
+void trade_ui::add_remote_map_items( bool trader_side, const tripoint_bub_ms &p )
+{
+    _panes[trader_side ? _trader : _you]->add_map_items( p );
 }
 
 void trade_ui::pushevent( event const &ev )

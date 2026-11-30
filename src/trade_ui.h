@@ -94,6 +94,9 @@ class trade_ui
         void pushevent( event const &ev );
 
         trade_result_t perform_trade();
+        /// DDA MP v4.0a-358: add host-streamed remote rows (map/vehicle/shop
+        /// zone) materialised on a scratch tile by the netplay client.
+        void add_remote_map_items( bool trader_side, const tripoint_bub_ms &p );
         void recalc_values_cpane();
         void autobalance();
         void bank_balance();

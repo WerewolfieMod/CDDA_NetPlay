@@ -282,6 +282,13 @@ int _trading_price( Character const &buyer, Character const &seller, item_locati
 int npc_trading::trading_price( Character const &buyer, Character const &seller,
                                 trade_selector::entry_t const &it )
 {
+    // DDA MP v4.0a-358: the client materialises remote map/vehicle/shop rows
+    // on a scratch tile; use the price the host computed for that uid instead
+    // of pricing an unrelated mirror map.
+    if( it.first && it.first->has_var( "mp_trade_price" ) ) {
+        const int unit = it.first->get_var( "mp_trade_price", 0 );
+        return it.first->count_by_charges() ? unit * std::max( 1, it.second ) : unit;
+    }
     return _trading_price( buyer, seller, it.first, it.second );
 }
 
