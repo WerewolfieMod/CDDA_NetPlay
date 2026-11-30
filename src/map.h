@@ -1964,6 +1964,14 @@ class map
 
         /** return @ref abs_sub */
         tripoint_abs_sm get_abs_sub() const;
+
+        /// DDA MP v4.0a-359: split regions and the host bubble can both view
+        /// the same MAPBUFFER submap. Only the owner may tick fields/items/
+        /// vehicles for it; the filter is null outside netplay (tick all).
+        using submap_tick_filter = std::function<bool( const tripoint_abs_sm & )>;
+        void set_submap_tick_filter( submap_tick_filter filter );
+        bool should_tick_submap( const tripoint_abs_sm &p ) const;
+        bool contains_abs_submap_xy( const tripoint_abs_sm &p ) const;
         /**
          * Translates local (to this map) coordinates of a square to global absolute coordinates.
          * Coordinates is in the system that is used by the ter/furn/i_at functions.
@@ -2191,6 +2199,7 @@ class map
         int my_MAPSIZE;
         int my_HALF_MAPSIZE;
         bool zlevels;
+        submap_tick_filter mp_submap_tick_filter;
 
         /**
          * Absolute coordinates of first submap (get_submap_at(0,0))

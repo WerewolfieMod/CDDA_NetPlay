@@ -168,6 +168,10 @@ void map::process_fields()
         for( int x = 0; x < my_MAPSIZE; x++ ) {
             for( int y = 0; y < my_MAPSIZE; y++ ) {
                 if( field_cache[ x + y * MAPSIZE ] ) {
+                    const tripoint_abs_sm abs_pos( abs_sub.x() + x, abs_sub.y() + y, z );
+                    if( !should_tick_submap( abs_pos ) ) {
+                        continue;
+                    }
                     submap *const current_submap = get_submap_at_grid( tripoint_rel_sm{ x, y, z } );
                     if( current_submap == nullptr ) {
                         debugmsg( "Tried to process field at (%d,%d,%d) but the submap is not loaded", x, y, z );
@@ -373,12 +377,22 @@ void map::furniture_terrain_emit_fields()
 {
     if( calendar::once_every( 10_seconds ) ) {
         for( const tripoint_bub_ms &elem : get_furn_field_locations() ) {
+            const tripoint_abs_sm abs_pos( abs_sub.x() + elem.x() / SEEX,
+                                           abs_sub.y() + elem.y() / SEEY, elem.z() );
+            if( !should_tick_submap( abs_pos ) ) {
+                continue;
+            }
             const furn_t &furn_to_emit = *furn( elem );
             for( const emit_id &e : furn_to_emit.emissions ) {
                 emit_field( elem, e );
             }
         }
         for( const tripoint_bub_ms &elem : get_ter_field_locations() ) {
+            const tripoint_abs_sm abs_pos( abs_sub.x() + elem.x() / SEEX,
+                                           abs_sub.y() + elem.y() / SEEY, elem.z() );
+            if( !should_tick_submap( abs_pos ) ) {
+                continue;
+            }
             const ter_t &ter_to_emit = *ter( elem );
             for( const emit_id &e : ter_to_emit.emissions ) {
                 emit_field( elem, e );

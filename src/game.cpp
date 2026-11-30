@@ -9125,45 +9125,49 @@ bool game::grabbed_move( const tripoint_rel_ms &dp, const bool via_ramp, bool st
 
 void game::on_move_effects()
 {
-    // TODO: Move this to a character method
-    if( !u.is_mounted() ) {
+    on_move_effects( u );
+}
+
+void game::on_move_effects( Character &you )
+{
+    if( !you.is_mounted() ) {
         // FIXME: stop initializing new items every time this runs.
         // Can't make it static, itype can change if we quit to menu and load a different set of mods...
         const item muscle( fuel_type_muscle );
-        for( const bionic_id &bid : u.get_bionic_fueled_with_muscle() ) {
-            if( u.has_active_bionic( bid ) ) {// active power gen
-                u.mod_power_level( muscle.fuel_energy() * bid->fuel_efficiency );
+        for( const bionic_id &bid : you.get_bionic_fueled_with_muscle() ) {
+            if( you.has_active_bionic( bid ) ) {// active power gen
+                you.mod_power_level( muscle.fuel_energy() * bid->fuel_efficiency );
             } else {// passive power gen
-                u.mod_power_level( muscle.fuel_energy() * bid->passive_fuel_efficiency );
+                you.mod_power_level( muscle.fuel_energy() * bid->passive_fuel_efficiency );
             }
         }
-        if( u.has_active_bionic( bio_jointservo ) ) {
-            if( u.is_running() ) {
-                u.mod_power_level( -bio_jointservo->power_trigger * 1.55 );
+        if( you.has_active_bionic( bio_jointservo ) ) {
+            if( you.is_running() ) {
+                you.mod_power_level( -bio_jointservo->power_trigger * 1.55 );
             } else {
-                u.mod_power_level( -bio_jointservo->power_trigger );
+                you.mod_power_level( -bio_jointservo->power_trigger );
             }
 
             // If there's not enough power to run Joint Servo, forcefully turn it off
-            if( u.get_power_level() <= 0_mJ ) {
-                u.force_bionic_deactivation( **u.find_bionic_by_type( bio_jointservo ) );
-                u.add_msg_if_player( m_bad, _( "Your Joint Servo bionic powers down." ) );
+            if( you.get_power_level() <= 0_mJ ) {
+                you.force_bionic_deactivation( **you.find_bionic_by_type( bio_jointservo ) );
+                you.add_msg_if_player( m_bad, _( "Your Joint Servo bionic powers down." ) );
             }
         }
     }
 
-    if( u.is_running() ) {
+    if( you.is_running() ) {
         // If mounted, don't break trot
-        if( !u.is_mounted() && !u.can_run() ) {
-            u.reset_move_mode();
+        if( !you.is_mounted() && !you.can_run() && you.is_avatar() ) {
+            you.as_avatar()->reset_move_mode();
         }
-        if( u.get_stamina() <= 0 ) {
-            u.add_effect( effect_winded, 10_turns );
+        if( you.get_stamina() <= 0 ) {
+            you.add_effect( effect_winded, 10_turns );
         }
     }
 
     // apply martial art move bonuses
-    u.martial_arts_data->ma_onmove_effects( u );
+    you.martial_arts_data->ma_onmove_effects( you );
 
     sfx::do_ambient();
 }

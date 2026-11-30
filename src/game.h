@@ -969,6 +969,9 @@ class game
         // Regular movement. Returns false if it failed for any reason
         bool walk_move( const tripoint_bub_ms &dest, bool via_ramp = false, bool furniture_move = false );
         void on_move_effects();
+        /// DDA MP v4.0a-359: the same player on-move effects for a session
+        /// avatar (bionic power, stamina, martial arts), not just the host.
+        void on_move_effects( Character &you );
     private:
         // Game-start procedures
         bool load( const save_t &name ); // Load a player-specific save file

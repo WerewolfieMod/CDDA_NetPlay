@@ -359,6 +359,28 @@ void monmove()
         }
         const tripoint_bub_ms critter_pos = critter.pos_bub( m );
 
+        // DDA MP v4.0a-359: monster AI and specials frequently call
+        // get_player_character(). Pick the nearest player (host or a session
+        // avatar) so a client standing next to a monster is the target, not a
+        // host player on the other side of the bubble.
+        Character *mp_nearest_player = &get_avatar();
+        int mp_nearest_dist = rl_dist( critter.pos_abs(), mp_nearest_player->pos_abs() );
+        for( int sid : netplay::host_session_ids() ) {
+            npc *sav = netplay::host_session_avatar_npc( sid );
+            if( sav == nullptr || sav->is_dead() ) {
+                continue;
+            }
+            const int dist = rl_dist( critter.pos_abs(), sav->pos_abs() );
+            if( dist < mp_nearest_dist ) {
+                mp_nearest_dist = dist;
+                mp_nearest_player = sav;
+            }
+        }
+        Character *mp_prev_player = get_player_character_override();
+        if( mp_nearest_player != &get_avatar() ) {
+            set_player_character_override( mp_nearest_player );
+        }
+
         // Critters in impassable tiles get pushed away, unless it's not impassable for them
         if( !critter.is_dead() && ( m.impassable( critter_pos ) &&
                                     !m.get_impassable_field_at( critter_pos ).has_value() ) &&
@@ -428,6 +450,7 @@ void monmove()
                 u.wake_up();
             }
         }
+        set_player_character_override( mp_prev_player );
     }
 
     g->cleanup_dead();
@@ -469,6 +492,17 @@ void tick_split_region( Character &viewer )
     // whole tick instead of silently falling back to the host.
     Character *prev_player = get_player_character_override();
     set_player_character_override( &viewer );
+    // DDA MP v4.0a-359: the host bubble and a split region overlap on the
+    // MAPBUFFER. The host tick owns every submap inside its own map bounds;
+    // the region only ticks the submaps outside them, so fields/items and
+    // vehicles are not simulated twice per turn.
+    map &host_map = g->mp_host_map();
+    const bool split_tick = &m != &host_map;
+    if( split_tick ) {
+        m.set_submap_tick_filter( [&host_map]( const tripoint_abs_sm & p ) {
+            return !host_map.contains_abs_submap_xy( p );
+        } );
+    }
     m.build_floor_caches();
     m.process_falling();
     m.vehmove();
@@ -478,6 +512,9 @@ void tick_split_region( Character &viewer )
     m.build_map_cache_for( levz, true, viewer );
     monmove();
     m.furniture_terrain_emit_fields();
+    if( split_tick ) {
+        m.set_submap_tick_filter( nullptr );
+    }
     set_player_character_override( prev_player );
 }
 

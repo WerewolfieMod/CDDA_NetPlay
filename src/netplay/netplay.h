@@ -29,6 +29,8 @@ class mission;
 class Creature;
 class npc;
 class item_location;
+class vehicle;
+class character_id;
 
 namespace netplay
 {
@@ -611,6 +613,8 @@ void host_drop_session( int sid );
  * NPC-only follower behaviour (closing doors behind itself, ally AI) must not
  * run for it; the stock player walk does none of that. */
 bool is_session_avatar( const npc &who );
+/// DDA MP v4.0a-359: the live avatar body driven by a session, or null.
+npc *host_session_avatar_npc( int sid );
 
 /// DDA MP v4.0a-226: close a session on purpose and send the client a reason.
 /// The client shows the reason and returns to the main menu instead of
@@ -744,6 +748,14 @@ bool host_send_event_to_sid( int sid, const std::string &text, int msg_type = 0 
 /// ask the owner client to run the native trade_ui. The client answers with
 /// trade_commit (uid lists); the host applies the trade.
 bool host_send_native_trade( int sid, npc &who, int cost );
+
+/// DDA MP v4.0a-359: vehicle autopilot "follow" must track the remote driver,
+/// not the host player. The target is remembered per vehicle until follow is
+/// switched off (or the host session shuts down).
+void set_vehicle_follow_target( const vehicle &veh, const character_id &id );
+void clear_vehicle_follow_target( const vehicle &veh );
+Character *vehicle_follow_target( const vehicle &veh );
+Character &vehicle_follow_target_or( const vehicle &veh, Character &fallback );
 /// DDA MP v4.0a-342: stream this session's missions as JSON for mission_ui.
 bool host_send_native_missions( int sid );
 /// DDA MP v4.0a-345: attach a dialogue-assigned mission to the session that

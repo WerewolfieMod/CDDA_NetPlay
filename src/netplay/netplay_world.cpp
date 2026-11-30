@@ -72,6 +72,7 @@
 #include "memory_fast.h"
 #include "mission.h"
 #include "monster.h"
+#include "move_mode.h"
 #include "monexamine.h"
 #include "npctrade.h"
 #include "npctrade_utils.h"
@@ -3411,6 +3412,88 @@ void host_pump_avatar_keys()
                 break;
             }
         }
+        // DDA MP v4.0a-359: session avatars take the player's movement rules
+        // where npc::move_to does not model them: small passages, mounts and
+        // swimming. The rest of the player path (traps/fields/vehicle doors)
+        // is already reached through npc::move_to.
+        bool mp_swim_move = false;
+        {
+            static const json_character_flag json_flag_WATERWALKING( "WATERWALKING" );
+            static const json_character_flag json_flag_FLOTATION( "FLOTATION" );
+            static const efftype_id effect_winded( "winded" );
+            static const skill_id skill_swimming( "swimming" );
+            if( here.has_flag_ter( ter_furn_flag::TFLAG_SMALL_PASSAGE, dst ) ) {
+                if( npc_ptr->get_size() > creature_size::medium ) {
+                    netplay::host_send_event_to_sid(
+                        sk.sid, _( "You can't fit there." ), static_cast<int>( m_warning ) );
+                    break;
+                }
+                if( npc_ptr->is_mounted() && npc_ptr->mounted_creature &&
+                    npc_ptr->mounted_creature->get_size() > creature_size::medium ) {
+                    netplay::host_send_event_to_sid(
+                        sk.sid, _( "Your mount can't fit there." ),
+                        static_cast<int>( m_warning ) );
+                    break;
+                }
+            }
+            if( npc_ptr->is_mounted() && !npc_ptr->check_mount_will_move( dst ) ) {
+                av_move_pool[sk.sid] = std::max(
+                                           0, npc_ptr->get_moves() -
+                                           static_cast<int>( npc_ptr->get_speed() * 0.2 ) );
+                npc_ptr->set_moves( av_move_pool[sk.sid] );
+                break;
+            }
+            const bool toSwimmable =
+                here.has_flag( ter_furn_flag::TFLAG_SWIMMABLE, dst ) &&
+                !here.has_flag_furn( "BRIDGE", dst );
+            const bool toDeepWater =
+                here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, dst ) &&
+                !here.has_flag_furn( "BRIDGE", dst );
+            const bool fromSwimmable =
+                here.has_flag( ter_furn_flag::TFLAG_SWIMMABLE, npc_ptr->pos_bub() );
+            const bool fromDeepWater =
+                here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, npc_ptr->pos_bub() );
+            const bool fromBoat = static_cast<bool>( here.veh_at( npc_ptr->pos_bub() ) );
+            const bool toBoat = static_cast<bool>( here.veh_at( dst ) );
+            const bool waterWalking = npc_ptr->has_flag( json_flag_WATERWALKING );
+            if( toDeepWater && !toBoat && !waterWalking ) {
+                if( npc_ptr->is_mounted() ) {
+                    monster *mount = npc_ptr->mounted_creature.get();
+                    if( mount == nullptr || !mount->swims() ||
+                        mount->get_size() < npc_ptr->get_size() + 2 ) {
+                        if( mount == nullptr ) {
+                            netplay::host_send_event_to_sid(
+                                sk.sid, _( "Your mount cannot swim while it is carrying you!" ),
+                                static_cast<int>( m_warning ) );
+                        } else {
+                            netplay::host_send_event_fmt_to_sid(
+                                sk.sid, "The %s cannot swim while it is carrying you!",
+                                { mp_creature_arg( mount ) }, static_cast<int>( m_warning ) );
+                        }
+                        break;
+                    }
+                }
+                mp_swim_move = true;
+                npc_ptr->is_swimming = true;
+                g->water_affect_items( *npc_ptr );
+                npc_ptr->practice( skill_swimming, npc_ptr->is_underwater() ? 2 : 1 );
+                if( ( npc_ptr->swim_speed() >= 500 ||
+                      npc_ptr->has_effect( effect_winded ) ) &&
+                    !waterWalking && !npc_ptr->worn_with_flag( json_flag_FLOTATION ) ) {
+                    if( !npc_ptr->is_underwater() ) {
+                        npc_ptr->set_underwater( true );
+                    }
+                }
+                if( npc_ptr->oxygen <= 5 && npc_ptr->is_underwater() ) {
+                    netplay::host_send_event_to_sid(
+                        sk.sid, _( "You need to breathe!" ),
+                        static_cast<int>( m_warning ) );
+                }
+            } else if( ( fromSwimmable || fromDeepWater ) &&
+                       ( !toSwimmable || !toDeepWater || toBoat ) ) {
+                npc_ptr->is_swimming = false;
+            }
+        }
         // DDA MP v4.0a-2: a step pays the price the engine charges an NPC's
         // own walk move, out of the avatar's move pool (refilled every world
         // turn). Speed, terrain and obstacles all cost real move points, so
@@ -3420,7 +3503,13 @@ void host_pump_avatar_keys()
         {
             const tripoint_bub_ms pos = npc_ptr->pos_bub();
             const bool diag = trigdist && pos.x() != dst.x() && pos.y() != dst.y();
-            mp_step_cost = npc_ptr->run_cost( here.combined_movecost( pos, dst ), diag );
+            if( mp_swim_move ) {
+                mp_step_cost = static_cast<int>(
+                                   std::min( 200, npc_ptr->swim_speed() ) *
+                                   ( diag ? 1.4142f : 1.0f ) );
+            } else {
+                mp_step_cost = npc_ptr->run_cost( here.combined_movecost( pos, dst ), diag );
+            }
             auto pool_it = av_move_pool.find( sk.sid );
             if( pool_it == av_move_pool.end() ) {
                 pool_it = av_move_pool.insert( { sk.sid, npc_ptr->get_speed() } ).first;
@@ -3470,9 +3559,32 @@ void host_pump_avatar_keys()
                 break;
             }
         }
-        if( here.inbounds( dst ) && npc_ptr->can_move_to( dst ) ) {
+        if( !npc_ptr->is_mounted() ) {
+            npc_ptr->set_activity_level( npc_ptr->current_movement_mode()->exertion_level() );
+        } else if( npc_ptr->get_steed_type() == steed_type::ANIMAL ) {
+            npc_ptr->set_activity_level(
+                npc_ptr->current_movement_mode()->exertion_level_animal_riding() );
+        }
+        if( mp_swim_move || ( here.inbounds( dst ) && npc_ptr->can_move_to( dst ) ) ) {
             const tripoint_bub_ms mp_from = npc_ptr->pos_bub();
-            npc_ptr->move_to( dst );
+            if( mp_swim_move ) {
+                if( npc_ptr->in_vehicle ) {
+                    here.unboard_vehicle( npc_ptr->pos_bub() );
+                }
+                npc_ptr->setpos( here, dst );
+                if( here.veh_at( dst ).part_with_feature( VPFLAG_BOARDABLE, true ) ) {
+                    here.board_vehicle( dst, npc_ptr.get() );
+                }
+                here.creature_on_trap( *npc_ptr );
+                here.creature_in_field( *npc_ptr );
+                npc_ptr->burn_move_stamina( mp_step_cost );
+                g->on_move_effects( *npc_ptr );
+            } else {
+                npc_ptr->move_to( dst );
+                if( npc_ptr->pos_bub() != mp_from ) {
+                    g->on_move_effects( *npc_ptr );
+                }
+            }
             // DDA MP v4.0a-7: actually spend the pool (owned by netplay вЂ” the
             // NPC loader resets the engine moves on every bubble flip).
             av_move_pool[sk.sid] = std::max( 0, av_move_pool[sk.sid] - mp_step_cost );
@@ -5042,7 +5154,7 @@ static void mp_send_pickup_listing( int sid, npc &av,
         if( !here.inbounds( p ) ) {
             continue;
         }
-        for( item &it : here.i_at( p ) ) {
+        const auto add_pick_item = [&]( item & it ) {
             netplay::inv_entry_view e;
             e.id = it.typeId().str();
             e.name = netplay::inv_strip_tags( it.display_name( it.count(), false ) );
@@ -5084,6 +5196,18 @@ static void mp_send_pickup_listing( int sid, npc &av,
             pkt.entries.push_back( e );
             rows.push_back( { here.get_abs( p ), it.typeId().str(),
                               it.uid().get_value() } );
+        };
+        for( item &it : here.i_at( p ) ) {
+            add_pick_item( it );
+        }
+        // DDA MP v4.0a-359: vehicle cargo is part of the same pickup list.
+        if( const optional_vpart_position vp = here.veh_at( p ) ) {
+            if( const std::optional<vpart_reference> cargo = vp.cargo() ) {
+                vehicle_stack stack = cargo->items();
+                for( item &it : stack ) {
+                    add_pick_item( it );
+                }
+            }
         }
     }
     if( pkt.entries.empty() ) {
@@ -5479,12 +5603,20 @@ void host_pump_client_actions()
                 const int dz = action == ACTION_MOVE_UP ? 1 : -1;
                 const tripoint_bub_ms pos = av->pos_bub();
                 const bool has_stairs = dz > 0
-                                        ? here.has_flag( ter_furn_flag::TFLAG_GOES_UP, pos )
-                                        : here.has_flag( ter_furn_flag::TFLAG_GOES_DOWN, pos );
+                                        ? ( here.has_flag( ter_furn_flag::TFLAG_GOES_UP, pos ) ||
+                                            here.has_flag( ter_furn_flag::TFLAG_RAMP_UP, pos ) )
+                                        : ( here.has_flag( ter_furn_flag::TFLAG_GOES_DOWN, pos ) ||
+                                            here.has_flag( ter_furn_flag::TFLAG_RAMP_DOWN, pos ) );
                 if( !has_stairs ) {
                     netplay::host_send_event_to_sid(
                         sid, dz > 0 ? _( "You can't go up here!" )
                         : _( "You can't go down here!" ),
+                        static_cast<int>( m_info ) );
+                    break;
+                }
+                if( av->is_mounted() ) {
+                    netplay::host_send_event_to_sid(
+                        sid, _( "You can't use stairs while mounted." ),
                         static_cast<int>( m_info ) );
                     break;
                 }
@@ -5497,6 +5629,11 @@ void host_pump_client_actions()
                 tripoint_abs_ms new_abs = av->pos_abs();
                 new_abs.z() += dz;
                 av->setpos( new_abs, false );
+                // Same post-step rules as a walked move: traps, fields and
+                // player-only on-move effects apply on the new z-level too.
+                here.creature_on_trap( *av );
+                here.creature_in_field( *av );
+                g->on_move_effects( *av );
                 const int stair_cost = to_moves<int>( 1_seconds );
                 auto pool_it = av_move_pool.find( sid );
                 if( pool_it == av_move_pool.end() ) {
@@ -5717,6 +5854,7 @@ void host_pump_client_actions()
                 mp_veh.is_patrolling = false;
                 mp_veh.autopilot_on = false;
                 mp_veh.is_autodriving = false;
+                clear_vehicle_follow_target( mp_veh );
                 changed = true;
                 break;
             }
@@ -6008,7 +6146,7 @@ void host_pump_client_actions()
         drop_locations what;
         // DDA MP v4.0a-307: prefer the stable uids the client sends with the
         // selection. Node indices remain the fallback for older clients.
-        std::vector<int64_t> want_uids;
+        std::vector<std::pair<int64_t, int>> want_uids;
         if( !uid_data.empty() ) {
             std::size_t upos = 0;
             while( upos <= uid_data.size() ) {
@@ -6018,7 +6156,12 @@ void host_pump_client_actions()
                                              std::string::npos : q - upos );
                 if( !part.empty() ) {
                     try {
-                        want_uids.push_back( std::stoll( part ) );
+                        const std::size_t colon = part.find( ':' );
+                        const std::string uid_part =
+                            colon == std::string::npos ? part : part.substr( 0, colon );
+                        const int count = colon == std::string::npos ? 1 :
+                                          std::max( 1, std::atoi( part.c_str() + colon + 1 ) );
+                        want_uids.emplace_back( std::stoll( uid_part ), count );
                     } catch( ... ) {
                     }
                 }
@@ -6028,12 +6171,12 @@ void host_pump_client_actions()
                 upos = q + 1;
             }
         }
-        std::vector<const av_pick_row *> picked;
+        std::vector<std::pair<const av_pick_row *, int>> picked;
         if( !want_uids.empty() ) {
-            for( const int64_t uid : want_uids ) {
+            for( const std::pair<int64_t, int> &want : want_uids ) {
                 for( const av_pick_row &row : nodes_it->second ) {
-                    if( row.uid == uid ) {
-                        picked.push_back( &row );
+                    if( row.uid == want.first ) {
+                        picked.emplace_back( &row, want.second );
                         break;
                     }
                 }
@@ -6043,26 +6186,21 @@ void host_pump_client_actions()
                 if( node < 0 || node >= static_cast<int>( nodes_it->second.size() ) ) {
                     continue;
                 }
-                picked.push_back( &nodes_it->second[node] );
+                picked.emplace_back( &nodes_it->second[node], 1 );
             }
         }
-        for( const av_pick_row *row_ptr : picked ) {
-            const av_pick_row &row = *row_ptr;
+        for( const std::pair<const av_pick_row *, int> &pick : picked ) {
+            const av_pick_row &row = *pick.first;
+            const int want_count = pick.second;
             const tripoint_bub_ms p = here.get_bub( row.pos );
             if( !here.inbounds( p ) ) {
                 continue;
             }
             // The map may have changed since the listing; re-find the exact
             // item by uid, or by type for older listings.
-            for( item &it : here.i_at( p ) ) {
-                const bool matches = row.uid != 0 ?
-                                     it.uid().get_value() == row.uid :
-                                     it.typeId().str() == row.type;
-                if( !matches ) {
-                    continue;
-                }
+            const auto try_pick = [&]( item & it, item_location loc, int count ) {
                 if( craft_reservation::contains_reserved_or_live_craft( it ) ) {
-                    break;
+                    return false;
                 }
                 // DDA MP v4.0a-237: only a plain "take" has to fit the
                 // inventory. Wielding/wearing from the pickup menu goes
@@ -6072,25 +6210,62 @@ void host_pump_client_actions()
                 // anything more.".
                 if( equip == 0 ) {
                     if( !npc_ptr->can_stash( it ) ) {
-                        break;
+                        return false;
                     }
                 } else if( equip == 1 ) {
                     const ret_val<void> rv = npc_ptr->can_wield( it );
                     if( !rv.success() ) {
                         netplay::host_send_event_to_sid( psid, rv.str(),
                                                          static_cast<int>( m_info ) );
-                        break;
+                        return false;
                     }
                 } else {
                     const ret_val<void> rv = npc_ptr->can_wear( it );
                     if( !rv.success() ) {
                         netplay::host_send_event_to_sid( psid, rv.str(),
                                                          static_cast<int>( m_info ) );
-                        break;
+                        return false;
                     }
                 }
-                what.emplace_back( item_location( map_cursor( p ), &it ), it.count() );
-                break;
+                const int avail = it.count_by_charges() ? it.charges : it.count();
+                const int take = it.count_by_charges()
+                                 ? std::clamp( count, 1, std::max( 1, avail ) )
+                                 : 1;
+                what.emplace_back( std::move( loc ), take );
+                return true;
+            };
+            const auto matches_row = [&]( const item & it ) {
+                return row.uid != 0 ? it.uid().get_value() == row.uid :
+                       it.typeId().str() == row.type;
+            };
+            bool took = false;
+            for( item &it : here.i_at( p ) ) {
+                if( !matches_row( it ) ) {
+                    continue;
+                }
+                if( try_pick( it, item_location( map_cursor( p ), &it ), want_count ) ) {
+                    took = true;
+                    break;
+                }
+            }
+            if( !took ) {
+                // DDA MP v4.0a-359: the row may live in vehicle cargo.
+                if( const optional_vpart_position vp = here.veh_at( p ) ) {
+                    if( const std::optional<vpart_reference> cargo = vp.cargo() ) {
+                        vehicle &veh = cargo->vehicle();
+                        vehicle_cursor cursor( veh, cargo->part_index() );
+                        vehicle_stack stack = cargo->items();
+                        for( item &it : stack ) {
+                            if( !matches_row( it ) ) {
+                                continue;
+                            }
+                            if( try_pick( it, item_location( cursor, &it ), want_count ) ) {
+                                took = true;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
         if( what.empty() ) {
@@ -6342,6 +6517,8 @@ void host_help_shutdown()
  * host leaves the world (quit/quickload/death) so a recycled npc id from a
  * newly loaded save can never inherit a still-connected client's session, and
  * so stale mission/item/menu pointers do not survive the world teardown. */
+static void mp_clear_vehicle_follow_targets();
+
 void host_avatars_shutdown()
 {
     av_sid_to_npc.clear();
@@ -6369,6 +6546,7 @@ void host_avatars_shutdown()
     mp_trade_credit.clear();
     mp_help_pairs.clear();
     mp_host_help_hint.clear();
+    mp_clear_vehicle_follow_targets();
 }
 
 static Character *mp_character_by_id( int id )
@@ -8636,6 +8814,44 @@ static void mp_send_zones( int sid )
     netplay::host_send_event_to_sid( sid, payload, netplay::EVENT_ZONES );
 }
 
+static std::map<const vehicle *, character_id> mp_vehicle_follow_targets;
+
+void set_vehicle_follow_target( const vehicle &veh, const character_id &id )
+{
+    mp_vehicle_follow_targets[&veh] = id;
+}
+
+void clear_vehicle_follow_target( const vehicle &veh )
+{
+    mp_vehicle_follow_targets.erase( &veh );
+}
+
+static void mp_clear_vehicle_follow_targets()
+{
+    mp_vehicle_follow_targets.clear();
+}
+
+Character *vehicle_follow_target( const vehicle &veh )
+{
+    const auto it = mp_vehicle_follow_targets.find( &veh );
+    if( it == mp_vehicle_follow_targets.end() ) {
+        return nullptr;
+    }
+    if( it->second == get_avatar().getID() ) {
+        return &get_avatar();
+    }
+    if( npc *n = g->critter_by_id<npc>( it->second ) ) {
+        return n;
+    }
+    return nullptr;
+}
+
+Character &vehicle_follow_target_or( const vehicle &veh, Character &fallback )
+{
+    Character *target = vehicle_follow_target( veh );
+    return target != nullptr ? *target : fallback;
+}
+
 namespace
 {
 using mp_intent_handler = std::function<bool( const netplay::intent_request & )>;
@@ -8669,6 +8885,7 @@ static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
                 veh.autopilot_on = true;
                 veh.is_following = true;
                 veh.is_patrolling = false;
+                set_vehicle_follow_target( veh, av->getID() );
                 if( !veh.engine_on ) {
                     veh.start_engines( here );
                 }
@@ -8677,6 +8894,7 @@ static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
                 veh.autopilot_on = false;
                 veh.is_following = false;
                 veh.is_patrolling = false;
+                clear_vehicle_follow_target( veh );
                 veh.stop_engines( here );
                 break;
             case 2:

@@ -50,6 +50,7 @@
 #include "item.h"
 #include "item_group.h"
 #include "item_uid.h"
+#include "netplay/netplay.h"
 #include "itype.h"
 #include "json.h"
 #include "json_loader.h"
@@ -778,7 +779,11 @@ static int get_turn_from_angle( const units::angle &angle, const tripoint_abs_ms
 void vehicle::drive_to_local_target( map *here, const tripoint_abs_ms &target,
                                      bool follow_protocol )
 {
-    Character &player_character = get_player_character();
+    // DDA MP v4.0a-359: a remote client's follow target is its own avatar,
+    // not the host player sitting behind the same process.
+    Character &player_character = follow_protocol
+                                  ? netplay::vehicle_follow_target_or( *this, get_player_character() )
+                                  : get_player_character();
     if( follow_protocol && player_character.in_vehicle ) {
         if( here == &reality_bubble() ) { // TODO: Make sound handling map aware
             sounds::sound( pos_bub( *here ), 30, sounds::sound_t::alert,
@@ -846,7 +851,9 @@ bool vehicle::precollision_check( units::angle &angle, map &here, bool follow_pr
     if( !precollision_on ) {
         return false;
     }
-    Character &player_character = get_player_character();
+    Character &player_character = follow_protocol
+                                  ? netplay::vehicle_follow_target_or( *this, get_player_character() )
+                                  : get_player_character();
     // now we got the angle to the target, we can work out when we are heading towards disaster.
     // Check the tileray in the direction we need to head towards.
     std::set<point_abs_ms> points_to_check = immediate_path( &here, angle );

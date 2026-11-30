@@ -984,6 +984,10 @@ void map::vehmove()
         }
         level_cache &cache = *cache_lazy;
         for( vehicle *veh : cache.vehicle_list ) {
+            const tripoint_abs_sm veh_sm = project_to<coords::sm>( veh->pos_abs() );
+            if( !should_tick_submap( veh_sm ) ) {
+                continue;
+            }
             if( veh->is_following ) {
                 veh->drive_to_local_target( this, player_pos, true );
             } else if( veh->is_patrolling ) {
@@ -1038,13 +1042,22 @@ void map::vehmove()
         vehs.emplace( connected_veh, false ); // add with 'false' if does not exist (off map)
     }
     for( const std::pair<vehicle *const, bool> &veh_pair : vehs ) {
+        const tripoint_abs_sm veh_sm =
+            project_to<coords::sm>( veh_pair.first->pos_abs() );
+        if( !should_tick_submap( veh_sm ) ) {
+            continue;
+        }
         veh_pair.first->process_effects();
         veh_pair.first->recalculate_enchantment_cache();
         veh_pair.first->idle( *this, /* on_map = */ veh_pair.second );
     }
 
-    resolve_off_map_grid_generation();
-    resolve_appliance_grid_power();
+    // DDA MP v4.0a-359: a split-region tick only owns its own submaps; global
+    // vehicle-grid bookkeeping stays with the host map tick.
+    if( !mp_submap_tick_filter ) {
+        resolve_off_map_grid_generation();
+        resolve_appliance_grid_power();
+    }
 
     // refresh vehicle zones for moved vehicles
     zone_manager::get_manager().cache_vzones( this );
@@ -3476,6 +3489,11 @@ void map::process_falling()
         std::set<tripoint_bub_ms> last_cache = std::move( support_cache_dirty );
         support_cache_dirty.clear();
         for( const tripoint_bub_ms &p : last_cache ) {
+            const tripoint_abs_sm abs_pos( abs_sub.x() + p.x() / SEEX,
+                                           abs_sub.y() + p.y() / SEEY, p.z() );
+            if( !should_tick_submap( abs_pos ) ) {
+                continue;
+            }
             drop_everything( p );
         }
     }
@@ -6603,6 +6621,10 @@ void map::process_items()
             submaps_with_vehicles.emplace( pos.x() / SEEX, pos.y() / SEEY, pos.z() );
         }
         for( const tripoint &pos : submaps_with_vehicles ) {
+            const tripoint_abs_sm abs_pos( abs_sub.x() + pos.x, abs_sub.y() + pos.y, pos.z );
+            if( !should_tick_submap( abs_pos ) ) {
+                continue;
+            }
             submap *const current_submap = get_submap_at_grid( tripoint_rel_sm( pos ) );
             if( current_submap == nullptr ) {
                 debugmsg( "Tried to process items at (%d,%d,%d) but the submap is not loaded", pos.x, pos.y,
@@ -6616,7 +6638,8 @@ void map::process_items()
     update_submaps_with_active_items();
     for( auto iter = submaps_with_active_items.begin(); iter != submaps_with_active_items.end(); ) {
         tripoint_abs_sm const abs_pos = *iter;
-        if( !inbounds( project_to<coords::ms>( abs_pos ) ) ) {
+        if( !inbounds( project_to<coords::ms>( abs_pos ) ) ||
+            !should_tick_submap( abs_pos ) ) {
             iter = submaps_with_active_items.erase( iter );
             continue;
         }
@@ -11335,6 +11358,23 @@ void map::set_abs_sub( const tripoint_abs_sm &p )
 tripoint_abs_sm map::get_abs_sub() const
 {
     return abs_sub;
+}
+
+void map::set_submap_tick_filter( submap_tick_filter filter )
+{
+    mp_submap_tick_filter = std::move( filter );
+}
+
+bool map::should_tick_submap( const tripoint_abs_sm &p ) const
+{
+    return !mp_submap_tick_filter || mp_submap_tick_filter( p );
+}
+
+bool map::contains_abs_submap_xy( const tripoint_abs_sm &p ) const
+{
+    const tripoint_abs_sm origin = get_abs_sub();
+    return p.x() >= origin.x() && p.x() < origin.x() + my_MAPSIZE &&
+           p.y() >= origin.y() && p.y() < origin.y() + my_MAPSIZE;
 }
 
 template<typename Array>

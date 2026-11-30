@@ -3659,6 +3659,12 @@ void npc::move_to( const tripoint_bub_ms &pt, bool no_bashing, std::set<tripoint
         // TODO: Have them attack each other when hostile
         npc *np = dynamic_cast<npc *>( critter );
         if( np != nullptr && !np->in_sleep_state() ) {
+            // DDA MP v4.0a-359: a session avatar is a player's body. NPC AI
+            // must not shove it out of the way outside that player's turn.
+            if( netplay::is_session_avatar( *np ) ) {
+                move_pause();
+                return;
+            }
             std::unique_ptr<std::set<tripoint_bub_ms>> newnomove;
             std::set<tripoint_bub_ms> *realnomove;
             if( nomove != nullptr ) {

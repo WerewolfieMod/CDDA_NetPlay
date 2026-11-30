@@ -1796,14 +1796,18 @@ class mp_pickup_selector : public inventory_multiselector
         int equip = 0;
         /// Row indices the host should act on; empty when the menu was closed.
         std::vector<int> nodes;
+        /// Selected quantity per row, aligned with `nodes`.
+        std::vector<int> counts;
 
         /// Rows marked with SPACE, falling back to the highlighted row.
-        std::vector<int> chosen_nodes() const {
+        std::vector<int> chosen_nodes() {
             std::vector<int> out;
+            counts.clear();
             for( const std::pair<item_location, int> &drop : to_use ) {
                 const std::string nv = drop.first->get_var( "mp_node", std::string() );
                 if( !nv.empty() ) {
                     out.push_back( std::atoi( nv.c_str() ) );
+                    counts.push_back( std::max( 1, drop.second ) );
                 }
             }
             if( out.empty() ) {
@@ -1812,8 +1816,13 @@ class mp_pickup_selector : public inventory_multiselector
                     const std::string nv = hl.any_item()->get_var( "mp_node", std::string() );
                     if( !nv.empty() ) {
                         out.push_back( std::atoi( nv.c_str() ) );
+                        counts.push_back( static_cast<int>(
+                                              std::max<std::size_t>( 1, hl.get_available_count() ) ) );
                     }
                 }
+            }
+            if( counts.size() != out.size() ) {
+                counts.assign( out.size(), 1 );
             }
             return out;
         }
@@ -1925,6 +1934,7 @@ static void mp_run_pickup( const std::string &text )
         }
         int equip = 0;
         std::vector<int> nodes;
+        std::vector<int> counts;
         {
             ui_adaptor blocker( ui_adaptor::disable_uis_below{} );
             mp_pickup_preset preset;
@@ -1957,18 +1967,21 @@ static void mp_run_pickup( const std::string &text )
             sel.execute();
             nodes = sel.nodes;
             equip = sel.equip;
+            counts = sel.counts;
         }
         // DDA MP v4.0a-307: address the exact host items by their stable uid;
         // fall back to node indices if a row has no uid.
         std::vector<std::string> uids;
         bool all_uids = !nodes.empty();
-        for( const int node : nodes ) {
+        for( std::size_t i = 0; i < nodes.size(); ++i ) {
+            const int node = nodes[i];
             if( node < 0 || node >= static_cast<int>( pkt.entries.size() ) ||
                 pkt.entries[node].uid.empty() ) {
                 all_uids = false;
                 break;
             }
-            uids.push_back( pkt.entries[node].uid );
+            const int count = i < counts.size() ? std::max( 1, counts[i] ) : 1;
+            uids.push_back( pkt.entries[node].uid + ":" + std::to_string( count ) );
         }
         if( !all_uids ) {
             uids.clear();
