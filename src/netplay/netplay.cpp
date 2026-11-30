@@ -13,6 +13,8 @@
 
 /// DDA MP v4.0a-165: the client resolves typed event arguments (terrain,
 /// furniture, item type, monster type) from its own data on receipt.
+#include "avatar.h"
+#include "game.h"
 #include "item.h"
 #include "mission.h"
 #include "item_factory.h"
@@ -66,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-359";
+static constexpr const char *NETPLAY_VERSION = "4.0a-360";
 
 std::string data_manifest_hash()
 {
@@ -1321,6 +1323,16 @@ static void host_session_reader( int sid, socket_t sock )
             // senders, which leaves the field at its default 0.
             if( r.ok && r.off + 4 <= r.size ) {
                 in.command_id = r.get_u32();
+            }
+            if( r.ok && r.off + 1 <= r.size ) {
+                in.has_anchor = r.get_u8() != 0;
+                if( in.has_anchor && r.off + 12 <= r.size ) {
+                    in.anchor_x = r.get_i32();
+                    in.anchor_y = r.get_i32();
+                    in.anchor_z = r.get_i32();
+                } else if( in.has_anchor ) {
+                    in.has_anchor = false;
+                }
             }
             if( r.ok && !in.action.empty() ) {
                 if( in.action == "pickup.tiles" && in.args.size() >= 2 ) {
@@ -3613,6 +3625,18 @@ bool client_send_intent( const std::string &action, int generation,
     // duplicates; legacy hosts simply ignore the extra four bytes.
     static std::atomic<uint32_t> mp_next_command_id{ 1 };
     put_u32( p, mp_next_command_id.fetch_add( 1 ) );
+    // DDA MP v4.0a-360: mirror avatar position at send time. Spatial actions
+    // use it to reject intents that were built for a tile the client no
+    // longer stands on.
+    if( g != nullptr ) {
+        const tripoint_abs_ms anchor = get_avatar().pos_abs();
+        p.push_back( 1 );
+        put_i32( p, anchor.x() );
+        put_i32( p, anchor.y() );
+        put_i32( p, anchor.z() );
+    } else {
+        p.push_back( 0 );
+    }
     return client_send_on( state.client_sock, frame::INTENT, p );
 }
 

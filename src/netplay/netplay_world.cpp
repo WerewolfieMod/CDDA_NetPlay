@@ -12736,20 +12736,50 @@ static bool mp_cmd_travel_start( const netplay::intent_request &in )
     if( av == nullptr || in.args.size() < 3 ) {
         return true;
     }
-    if( in.args.size() >= 4 && in.args[3] != 0 ) {
-        netplay::host_send_event_to_sid(
-            in.sid, fork_text( "Driving travel is not available to remote players yet." ),
-            static_cast<int>( m_info ) );
-        return true;
-    }
+    const bool driving = in.args.size() >= 4 && in.args[3] != 0;
     const tripoint_abs_omt dest( in.args[0], in.args[1], in.args[2] );
     if( dest == av->pos_abs_omt() ) {
         return true;
     }
-    overmap_path_params params = overmap_path_params::for_player();
-    static const json_character_flag levitation_flag( "LEVITATION" );
-    if( av->has_flag( levitation_flag ) ) {
-        params.set_cost( oter_travel_cost_type::air, 8 );
+    overmap_path_params params;
+    map &here = get_map();
+    vehicle *player_veh = nullptr;
+    if( driving ) {
+        const optional_vpart_position vp = here.veh_at( av->pos_bub() );
+        player_veh = veh_pointer_or_null( vp );
+        if( player_veh == nullptr || !av->in_vehicle || !av->controlling_vehicle ) {
+            netplay::host_send_event_to_sid(
+                in.sid, fork_text( "You are not driving a vehicle." ),
+                static_cast<int>( m_info ) );
+            return true;
+        }
+        const bool can_fly =
+            player_veh->is_rotorcraft( here ) && player_veh->is_flying_in_air();
+        const bool can_float = player_veh->can_float( here );
+        const bool can_drive = player_veh->valid_wheel_config( here );
+        if( can_fly ) {
+            params = overmap_path_params::for_aircraft();
+        } else if( can_float && !can_drive ) {
+            params = overmap_path_params::for_watercraft();
+        } else if( can_drive ) {
+            const float offroad_coeff = player_veh->k_traction(
+                                            here, player_veh->wheel_area() *
+                                            player_veh->average_offroad_rating() );
+            const bool tiny = player_veh->get_points().size() <= 3;
+            params = overmap_path_params::for_land_vehicle(
+                         offroad_coeff, tiny, can_float );
+        } else {
+            netplay::host_send_event_to_sid(
+                in.sid, fork_text( "This vehicle cannot travel there." ),
+                static_cast<int>( m_info ) );
+            return true;
+        }
+    } else {
+        params = overmap_path_params::for_player();
+        static const json_character_flag levitation_flag( "LEVITATION" );
+        if( av->has_flag( levitation_flag ) ) {
+            params.set_cost( oter_travel_cost_type::air, 8 );
+        }
     }
     const std::vector<tripoint_abs_omt> path =
         overmap_buffer.get_travel_path( av->pos_abs_omt(), dest, params ).points;
@@ -12760,7 +12790,11 @@ static bool mp_cmd_travel_start( const netplay::intent_request &in )
         return true;
     }
     av->omt_path = path;
-    av->assign_activity( activity_id( "ACT_TRAVELLING" ) );
+    if( driving ) {
+        av->assign_activity( autodrive_activity_actor() );
+    } else {
+        av->assign_activity( activity_id( "ACT_TRAVELLING" ) );
+    }
     av_mark_acted( in.sid );
     av_send_status( in.sid );
     av_send_session_picture( in.sid, av->pos_bub(), av );
@@ -13076,6 +13110,22 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
 }
 } // namespace
 
+static bool mp_intent_needs_anchor( const std::string &action )
+{
+    static const std::set<std::string> spatial = {
+        "examine_at", "talk_npc", "chat", "trade_native", "trade_list",
+        "trade_commit", "trade_buy", "trade_sell", "mission_offers",
+        "mission_accept", "mission_turnin_list", "mission_turnin",
+        "vehicle_menu", "vehicle_menu_select", "vehicle_info", "vehicle_rename",
+        "vehicle_relabel", "vehicle_remove", "vehicle_mend", "vehicle_siphon",
+        "vehicle_faucet_fill", "vehicle_lockpick", "vehicle_unload",
+        "vehicle_shape", "vehicle_crew", "vehicle_install", "vehicle_autopilot",
+        "vehicle_control", "travel_start", "pickup", "smash", "fire",
+        "autoattack", "butcher", "craft", "craft.all", "recraft", "grab"
+    };
+    return spatial.find( action ) != spatial.end();
+}
+
 void host_pump_intents()
 {
     host_region_sync();
@@ -13092,6 +13142,27 @@ void host_pump_intents()
                 continue;
             }
             last = in.command_id;
+        }
+        // DDA MP v4.0a-360: reject a spatial intent built for a tile the
+        // client's avatar no longer occupies on the host.
+        if( in.has_anchor && mp_intent_needs_anchor( in.action ) ) {
+            npc *anchor_av = av_session_npc( in.sid );
+            if( anchor_av == nullptr ||
+                anchor_av->pos_abs().x() != in.anchor_x ||
+                anchor_av->pos_abs().y() != in.anchor_y ||
+                anchor_av->pos_abs().z() != in.anchor_z ) {
+                netplay::host_send_event_to_sid(
+                    in.sid, fork_text( "The world changed. Try that again." ),
+                    static_cast<int>( m_info ) );
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f,
+                                  "intent stale sid=%d action=%s anchor=%d,%d,%d\n",
+                                  in.sid, in.action.c_str(), in.anchor_x,
+                                  in.anchor_y, in.anchor_z );
+                    std::fclose( f );
+                }
+                continue;
+            }
         }
         // DDA MP v4.0a-142: intents are handled in the requesting session's
         // region (the map-bound ones would otherwise run against the host).

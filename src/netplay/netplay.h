@@ -147,6 +147,13 @@ struct intent_request {
     /// DDA MP v4.0a-290: client-assigned id for duplicate/idempotency checks.
     /// Optional on the wire: 0 means a legacy sender that did not provide one.
     uint32_t command_id = 0;
+    /// DDA MP v4.0a-360: absolute mirror-avatar position when the client sent
+    /// this intent. Spatial handlers reject an intent whose anchor no longer
+    /// matches the live session avatar (the target may have moved).
+    bool has_anchor = false;
+    int anchor_x = 0;
+    int anchor_y = 0;
+    int anchor_z = 0;
 };
 
 /// One minimap block: overmap tiles around the avatar, colours precomputed by

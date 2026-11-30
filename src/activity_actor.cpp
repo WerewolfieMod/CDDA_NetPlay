@@ -24,6 +24,7 @@
 
 #include "action.h"
 #include "activity_actor_definitions.h"
+#include "netplay/netplay.h"
 #include "activity_handlers.h"
 #include "activity_item_handling.h"
 #include "advanced_inv.h"
@@ -824,7 +825,9 @@ void autodrive_activity_actor::canceled( player_activity &act, Character &who )
     if( player_vehicle ) {
         player_vehicle->stop_autodriving( false );
     }
-    ui::omap::force_quit();
+    if( !who.is_npc() || !netplay::is_session_avatar( *who.as_npc() ) ) {
+        ui::omap::force_quit();
+    }
     act.set_to_null();
 }
 
@@ -832,7 +835,9 @@ void autodrive_activity_actor::finish( player_activity &act, Character &who )
 {
     who.add_msg_if_player( m_info, _( "You have reached your destination." ) );
     player_vehicle->stop_autodriving( false );
-    ui::omap::force_quit();
+    if( !who.is_npc() || !netplay::is_session_avatar( *who.as_npc() ) ) {
+        ui::omap::force_quit();
+    }
     act.set_to_null();
 }
 

@@ -27,6 +27,7 @@
 #include "item.h"
 #include "item_location.h"
 #include "itype.h"
+#include "netplay/netplay.h"
 #include "iuse.h"
 #include "iuse_actor.h"
 #include "map.h"
@@ -686,7 +687,9 @@ void activity_handlers::travel_do_turn( player_activity *act, Character *you )
         if( you->omt_path.empty() ) {
             you->add_msg_if_player( m_info, _( "You have reached your destination." ) );
             act->set_to_null();
-            ui::omap::force_quit();
+            if( !you->is_npc() || !netplay::is_session_avatar( *you->as_npc() ) ) {
+                ui::omap::force_quit();
+            }
             return;
         }
         const tripoint_abs_omt next_omt = you->omt_path.back();
@@ -709,11 +712,15 @@ void activity_handlers::travel_do_turn( player_activity *act, Character *you )
             you->set_destination( route_to, player_activity( act_travel ) );
         } else {
             you->add_msg_if_player( m_warning, _( "You cannot reach that destination." ) );
-            ui::omap::force_quit();
+            if( !you->is_npc() || !netplay::is_session_avatar( *you->as_npc() ) ) {
+                ui::omap::force_quit();
+            }
         }
     } else {
         you->add_msg_if_player( m_info, _( "You have reached your destination." ) );
-        ui::omap::force_quit();
+        if( !you->is_npc() || !netplay::is_session_avatar( *you->as_npc() ) ) {
+            ui::omap::force_quit();
+        }
     }
     act->set_to_null();
 }
