@@ -2088,6 +2088,39 @@ static void av_fix_vehicle_state( npc &n )
 /* DDA MP v4.0a-270: identity repair lives next to av_find_npc; every loaded
  * avatar passes through it before list/status/dialogue. */
 
+/* DDA MP v4.0a-361: a newly bound client avatar can be missing from the
+ * host's screen until the host takes a world turn. Rebuild the host map/light
+ * cache and force one redraw so the remote body appears immediately. */
+static void mp_refresh_host_view_after_bind()
+{
+    map &host_here = g->mp_host_map();
+    g->load_npcs( &host_here );
+    avatar &host = get_avatar();
+    const tripoint_bub_ms hp = host_here.get_bub( host.pos_abs() );
+    if( host_here.inbounds( hp ) ) {
+        host_here.build_map_cache( hp.z() );
+        host_here.update_visibility_cache( hp.z() );
+    }
+    g->invalidate_main_ui_adaptor();
+    if( netplay::mp_diag_enabled() ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+            for( int sid : netplay::host_session_ids() ) {
+                npc *av = host_session_avatar_npc( sid );
+                if( av == nullptr ) {
+                    continue;
+                }
+                const int dist = rl_dist( host.pos_abs(), av->pos_abs() );
+                std::fprintf( f,
+                              "host view refresh sid=%d active=%d seen=%d dist=%d pos=%d,%d\n",
+                              sid, av->is_active() ? 1 : 0,
+                              host.sees( host_here, *av ) ? 1 : 0, dist,
+                              av->pos_abs().x(), av->pos_abs().y() );
+            }
+            std::fclose( f );
+        }
+    }
+}
+
 static void av_wake( const shared_ptr_fast<npc> &npc_ptr )
 {
     npc_ptr->remove_effect( effect_sleep );
@@ -2353,6 +2386,7 @@ static void host_handle_one_avatar_op( const avatar_op &op )
         // mirror) right away; without it a newly bound session has no mirror
         // until the next host action touches its avatar.
         av_send_status( op.sid );
+        mp_refresh_host_view_after_bind();
         return;
     }
 
@@ -2478,6 +2512,7 @@ static void host_handle_one_avatar_op( const avatar_op &op )
         host_send_avatar_reply( op.sid, frame::AVATAR_OK, encode_avatar_text( op.nick ) );
         // DDA MP v4.0a-214: same first-status push as the resume path.
         av_send_status( op.sid );
+        mp_refresh_host_view_after_bind();
         return;
     }
 }

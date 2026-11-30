@@ -3581,6 +3581,16 @@ void game::draw_critter( const Creature &critter, const tripoint_bub_ms &center 
         critter.draw( w_terrain, point_bub_ms( center.xy() ), false );
         return;
     }
+    // DDA MP v4.0a-361: a remote player's body is a session avatar NPC. Draw
+    // it whenever the host has a clear line of sight, even if the host's
+    // light/seen cache has not caught up with the client's own light (the
+    // client frame is built with the client as viewer and always sees it).
+    if( critter.is_npc() && netplay::is_session_avatar( *critter.as_npc() ) &&
+        here.sees( u.pos_bub( here ), critter_pos,
+                   rl_dist( u.pos_bub( here ), critter_pos ) ) ) {
+        critter.draw( w_terrain, point_bub_ms( center.xy() ), false );
+        return;
+    }
     const_dialogue d( get_const_talker_for( u ), get_const_talker_for( critter ) );
     const enchant_cache::special_vision sees_with_special = u.enchantment_cache->get_vision( d );
     if( !sees_with_special.is_empty() ) {
