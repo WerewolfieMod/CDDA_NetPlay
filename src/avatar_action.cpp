@@ -597,12 +597,11 @@ bool avatar_action::move( Character &you, map &m, const tripoint_rel_ms &d )
         }
         return true;
     }
-    if( you.is_avatar() &&
-        g->phasing_move_enchant( dest_loc, you.calculate_by_enchantment( 0,
+    if( g->phasing_move_enchant( you, dest_loc, you.calculate_by_enchantment( 0,
                                  enchant_vals::mod::PHASE_DISTANCE ) ) ) {
         return true;
     }
-    if( you.is_avatar() && g->phasing_move( dest_loc ) ) {
+    if( g->phasing_move( you, dest_loc ) ) {
         return true;
     }
     //TODO: use open_tile_activity_actor

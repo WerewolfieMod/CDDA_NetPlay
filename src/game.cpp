@@ -8679,6 +8679,12 @@ void game::place_player_overmap( const tripoint_abs_omt &om_dest, bool move_play
 
 bool game::phasing_move( const tripoint_bub_ms &dest_loc, const bool via_ramp )
 {
+    return phasing_move( u, dest_loc, via_ramp );
+}
+
+bool game::phasing_move( Character &u, const tripoint_bub_ms &dest_loc,
+                         const bool via_ramp )
+{
     map &here = get_map();
     const tripoint_bub_ms pos = u.pos_bub( here );
 
@@ -8741,7 +8747,7 @@ bool game::phasing_move( const tripoint_bub_ms &dest_loc, const bool via_ramp )
         }
 
         u.grab( object_type::NONE );
-        on_move_effects();
+        on_move_effects( u );
         here.creature_on_trap( u );
         get_event_bus().send<event_type::phase_move>( tunneldist, true );
         return true;
@@ -8751,6 +8757,12 @@ bool game::phasing_move( const tripoint_bub_ms &dest_loc, const bool via_ramp )
 }
 
 bool game::phasing_move_enchant( const tripoint_bub_ms &dest_loc, const int phase_distance )
+{
+    return phasing_move_enchant( u, dest_loc, phase_distance );
+}
+
+bool game::phasing_move_enchant( Character &u, const tripoint_bub_ms &dest_loc,
+                                 const int phase_distance )
 {
     map &here = get_map();
     const tripoint_bub_ms pos = u.pos_bub( here );
@@ -8792,7 +8804,11 @@ bool game::phasing_move_enchant( const tripoint_bub_ms &dest_loc, const int phas
 
         if( dest.z() != pos.z() ) {
             // calling vertical_shift here doesn't actually move the character for some reason, but it does perform other necessary tasks for vertical movement
-            vertical_shift( dest.z() );
+            if( u.is_avatar() ) {
+                vertical_shift( dest.z() );
+            } else {
+                u.setpos( here, dest, false );
+            }
         }
 
         const bool is_diagonal = d.x() != 0 && d.y() != 0;
@@ -8806,7 +8822,7 @@ bool game::phasing_move_enchant( const tripoint_bub_ms &dest_loc, const int phas
         }
 
         u.grab( object_type::NONE );
-        on_move_effects();
+        on_move_effects( u );
         here.creature_on_trap( u );
 
         get_event_bus().send<event_type::phase_move>( tunneldist, false );
@@ -9152,13 +9168,7 @@ bool game::grabbed_move( const tripoint_rel_ms &dp, const bool via_ramp, bool st
 
     // vehicle: pulling, pushing, or moving around the grabbed object.
     if( who.get_grab_type() == object_type::VEHICLE ) {
-        if( who.is_avatar() ) {
-            return grabbed_veh_move_helper( dp, stairs_move );
-        }
-        who.add_msg_if_player( m_info,
-                               _( "Vehicle dragging is not available to remote players yet." ) );
-        who.grab( object_type::NONE );
-        return false;
+        return grabbed_veh_move_helper( who, dp, stairs_move );
     }
 
     if( who.get_grab_type() == object_type::FURNITURE ) {

@@ -960,8 +960,12 @@ class game
 
         // Handle phasing through walls, returns true if it handled the move
         bool phasing_move( const tripoint_bub_ms &dest, bool via_ramp = false );
+        bool phasing_move( Character &who, const tripoint_bub_ms &dest,
+                           bool via_ramp = false );
         // Handle shifting through terrain and walls, with distance defined by enchantment.
         bool phasing_move_enchant( const tripoint_bub_ms &dest, int phase_distance = 0 );
+        bool phasing_move_enchant( Character &who, const tripoint_bub_ms &dest,
+                                   int phase_distance = 0 );
         bool can_move_furniture( tripoint_bub_ms fdest, const tripoint_rel_ms &dp );
         /// DDA MP v4.0a-205: character-parameterised furniture dragging.
         bool can_move_furniture( tripoint_bub_ms fdest, const tripoint_rel_ms &dp,
@@ -1016,8 +1020,12 @@ class game
         bool grabbed_move( const tripoint_rel_ms &dp, bool via_ramp, bool stairs_move,
                            Character &who );
         bool grabbed_veh_move_helper( const tripoint_rel_ms &dp, bool stairs_move );
+        bool grabbed_veh_move_helper( Character &who, const tripoint_rel_ms &dp,
+                                      bool stairs_move );
         bool grabbed_veh_move_stairs( const tripoint_rel_ms &dp );
+        bool grabbed_veh_move_stairs( Character &who, const tripoint_rel_ms &dp );
         bool grabbed_veh_move( const tripoint_rel_ms &dp );
+        bool grabbed_veh_move( Character &who, const tripoint_rel_ms &dp );
 
         void control_vehicle( const std::optional<tripoint_bub_ms> &p =
                                   std::nullopt ); // Use vehicle controls  '^'

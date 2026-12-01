@@ -30,6 +30,7 @@
 
 #include "avatar.h"
 #include "avatar_action.h"
+#include "bionics.h"
 #include "action.h"
 #include "activity_actor_definitions.h"
 #include "bubble_context.h"
@@ -2141,6 +2142,7 @@ static void mp_test_player_path_fixture( npc &av )
     const bool do_swim = mode == "swim" || mode == "mount_swim";
     const bool do_stairs = mode == "stairs" || mode == "mount_stairs";
     const bool do_ramp = mode == "ramp";
+    const bool do_phase = mode == "phase";
     map &here = get_map();
     const auto clear_tile = [&]( const tripoint_bub_ms & p ) {
         if( here.inbounds( p ) ) {
@@ -2186,12 +2188,28 @@ static void mp_test_player_path_fixture( npc &av )
             above_ok = here.passable( above ) ? 1 : 0;
         }
     }
+    if( do_phase ) {
+        const tripoint_bub_ms east = cur + tripoint_rel_ms( 1, 0, 0 );
+        if( here.inbounds( east ) ) {
+            clear_tile( east );
+            here.ter_set( east, ter_id( "t_wall" ), false );
+        }
+        av.set_max_power_level( units::from_kilojoule( 2000 ) );
+        av.set_power_level( units::from_kilojoule( 1000 ) );
+        const bionic_id probability_travel( "bio_probability_travel" );
+        av.add_bionic( probability_travel, 0, true );
+        if( const std::optional<bionic *> bio = av.find_bionic_by_type( probability_travel ) ) {
+            av.activate_bionic( **bio, false );
+        }
+    }
     if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
         std::fprintf( f,
                       "test player path fixture mode=%s mount=%d at=%d,%d,%d "
-                      "above_ok=%d swim_east=%d\n",
+                      "above_ok=%d swim_east=%d phase=%d power=%d active=%d\n",
                       mode.c_str(), mounted, cur.x(), cur.y(), cur.z(), above_ok,
-                      do_swim ? 1 : 0 );
+                      do_swim ? 1 : 0, do_phase ? 1 : 0, av.get_power_level().value(),
+                      do_phase && av.has_active_bionic(
+                          bionic_id( "bio_probability_travel" ) ) ? 1 : 0 );
         std::fclose( f );
     }
 }
@@ -3579,6 +3597,13 @@ void host_pump_avatar_keys()
             const tripoint_bub_ms mp_from = npc_ptr->pos_bub();
             const bool mp_to_deep = here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, dst );
             const bool mp_was_mounted = npc_ptr->is_mounted();
+            tripoint_abs_ms mp_drag_before = tripoint_abs_ms::invalid;
+            if( npc_ptr->get_grab_type() == object_type::VEHICLE ) {
+                if( const optional_vpart_position drag_vp =
+                        here.veh_at( npc_ptr->pos_bub() + npc_ptr->grab_point ) ) {
+                    mp_drag_before = drag_vp->vehicle().pos_abs();
+                }
+            }
             mp_prompt_scope mp_ps( sk.sid );
             const bool mp_moved = avatar_action::move( *npc_ptr, here, mp_step );
             const int mp_spent = std::max( 0, mp_moves_before - npc_ptr->get_moves() );
@@ -3603,6 +3628,24 @@ void host_pump_avatar_keys()
                                   npc_ptr->pos_bub().x(), npc_ptr->pos_bub().y(),
                                   mp_spent, npc_ptr->is_swimming ? 1 : 0,
                                   npc_ptr->is_underwater() ? 1 : 0, npc_ptr->oxygen );
+                    std::fclose( f );
+                }
+            }
+            if( std::getenv( "DDA_MP_TEST_VEHICLE_DRAG" ) != nullptr &&
+                mp_drag_before != tripoint_abs_ms::invalid ) {
+                tripoint_abs_ms after = mp_drag_before;
+                if( const optional_vpart_position drag_vp =
+                        here.veh_at( npc_ptr->pos_bub() + npc_ptr->grab_point ) ) {
+                    after = drag_vp->vehicle().pos_abs();
+                }
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f,
+                                  "test vehicle drag step sid=%d moved=%d av=%d,%d "
+                                  "veh_from=%d,%d veh_to=%d,%d grab=%d,%d\n",
+                                  sk.sid, mp_moved ? 1 : 0, npc_ptr->pos_bub().x(),
+                                  npc_ptr->pos_bub().y(), mp_drag_before.x(),
+                                  mp_drag_before.y(), after.x(), after.y(),
+                                  npc_ptr->grab_point.x(), npc_ptr->grab_point.y() );
                     std::fclose( f );
                 }
             }
@@ -8048,6 +8091,7 @@ static void mp_test_spawn_car( npc &av, bool damaged = false )
     const bool mp_eoc_test = std::getenv( "DDA_MP_TEST_EOC" ) != nullptr;
     const bool mp_utility_test = std::getenv( "DDA_MP_TEST_UTILITY" ) != nullptr;
     const bool mp_cart_test = mp_workbench_test || mp_veh_tool_test;
+    const bool mp_drag_test = std::getenv( "DDA_MP_TEST_VEHICLE_DRAG" ) != nullptr;
     static const point offsets[] = {
         { 2, 0 }, { 0, 2 }, { -2, 0 }, { 0, -2 }, { 3, 0 }, { 0, 3 }
     };
@@ -8058,7 +8102,8 @@ static void mp_test_spawn_car( npc &av, bool damaged = false )
         if( !here.inbounds( p ) || here.veh_at( p ) ) {
             continue;
         }
-        veh = here.add_vehicle( vproto_id( mp_utility_test ? "mp_utility_cart" :
+        veh = here.add_vehicle( vproto_id( mp_drag_test ? "bicycle" :
+                                           mp_utility_test ? "mp_utility_cart" :
                                            mp_cart_test ? "golf_cart" : "car" ),
                                 p, 0_degrees,
                                 0, damaged ? veh_spawn_status::DEFAULT_LIGHT_DMG
@@ -8631,6 +8676,35 @@ static void mp_test_spawn_car( npc &av, bool damaged = false )
             if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
                 std::fprintf( f, "test outside pos=%d,%d\n", av.pos_bub().x(), av.pos_bub().y() );
                 std::fclose( f );
+            }
+        }
+        if( std::getenv( "DDA_MP_TEST_VEHICLE_DRAG" ) != nullptr ) {
+            // Put the avatar beside the spawned car and grab it, so the next
+            // direction key exercises grabbed_veh_move for a session avatar.
+            const optional_vpart_position drag_vp = here.veh_at( av.pos_bub() );
+            if( drag_vp ) {
+                vehicle &drag_veh = drag_vp->vehicle();
+                const tripoint_bub_ms veh_pos = drag_veh.pos_bub( here );
+                static const point drag_offs[] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+                for( const point &off : drag_offs ) {
+                    const tripoint_bub_ms p =
+                        veh_pos + tripoint_rel_ms( off.x, off.y, 0 );
+                    if( here.inbounds( p ) && !here.veh_at( p ) && here.passable( p ) &&
+                        g->is_empty( p ) ) {
+                        av.setpos( here, p, false );
+                        av.set_str_base( 20 );
+                        av.grab( object_type::VEHICLE,
+                                 veh_pos - av.pos_bub() );
+                        break;
+                    }
+                }
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f,
+                                  "test vehicle drag setup av=%d,%d veh=%d,%d grab=%d,%d\n",
+                                  av.pos_bub().x(), av.pos_bub().y(), veh_pos.x(),
+                                  veh_pos.y(), av.grab_point.x(), av.grab_point.y() );
+                    std::fclose( f );
+                }
             }
         }
         if( std::getenv( "DDA_MP_TEST_CARGO_PICKUP" ) != nullptr ) {

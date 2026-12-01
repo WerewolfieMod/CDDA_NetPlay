@@ -23,16 +23,26 @@
 
 bool game::grabbed_veh_move_helper( const tripoint_rel_ms &dp, bool stairs_move )
 {
+    return grabbed_veh_move_helper( u, dp, stairs_move );
+}
+
+bool game::grabbed_veh_move_helper( Character &you, const tripoint_rel_ms &dp,
+                                    bool stairs_move )
+{
     if( stairs_move ) {
-        return grabbed_veh_move_stairs( dp );
+        return grabbed_veh_move_stairs( you, dp );
     }
-    return grabbed_veh_move( dp );
+    return grabbed_veh_move( you, dp );
 }
 
 bool game::grabbed_veh_move_stairs( const tripoint_rel_ms &dp )
 {
+    return grabbed_veh_move_stairs( u, dp );
+}
+
+bool game::grabbed_veh_move_stairs( Character &you, const tripoint_rel_ms &dp )
+{
     map &here = get_map();
-    avatar &you = get_avatar();
     tripoint_rel_ms new_dp = dp; // FIXME. We should be passed a copy not a reference.
     const optional_vpart_position grabbed_vehicle_vp = here.veh_at( you.pos_bub(
                 here ) + you.grab_point );
@@ -132,35 +142,41 @@ bool game::grabbed_veh_move_stairs( const tripoint_rel_ms &dp )
 
 bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
 {
+    return grabbed_veh_move( u, dp );
+}
+
+bool game::grabbed_veh_move( Character &you, const tripoint_rel_ms &dp )
+{
     map &here = get_map();
 
-    const optional_vpart_position grabbed_vehicle_vp = here.veh_at( u.pos_bub( here ) + u.grab_point );
+    const optional_vpart_position grabbed_vehicle_vp =
+        here.veh_at( you.pos_bub( here ) + you.grab_point );
     if( !grabbed_vehicle_vp ) {
         add_msg( m_info, _( "No vehicle at grabbed point." ) );
-        u.grab( object_type::NONE );
+        you.grab( object_type::NONE );
         return false;
     }
     vehicle *grabbed_vehicle = &grabbed_vehicle_vp->vehicle();
     if( !grabbed_vehicle ||
-        !grabbed_vehicle->handle_potential_theft( get_avatar() ) ) {
+        !grabbed_vehicle->handle_potential_theft( you ) ) {
         return false;
     }
     const int grabbed_part = grabbed_vehicle_vp->part_index();
     if( monster *mon = grabbed_vehicle->get_harnessed_animal( here ) ) {
         add_msg( m_info, _( "You cannot move this vehicle whilst your %s is harnessed!" ),
                  mon->get_name() );
-        u.grab( object_type::NONE );
+        you.grab( object_type::NONE );
         return false;
     }
-    const vehicle *veh_under_player = veh_pointer_or_null( here.veh_at( u.pos_bub( here ) ) );
+    const vehicle *veh_under_player = veh_pointer_or_null( here.veh_at( you.pos_bub( here ) ) );
     if( grabbed_vehicle == veh_under_player ) {
-        u.grab_point = - dp;
+        you.grab_point = - dp;
         return false;
     }
 
-    tripoint_rel_ms dp_veh = - u.grab_point;
-    const tripoint_rel_ms prev_grab = u.grab_point;
-    tripoint_rel_ms next_grab = u.grab_point;
+    tripoint_rel_ms dp_veh = - you.grab_point;
+    const tripoint_rel_ms prev_grab = you.grab_point;
+    tripoint_rel_ms next_grab = you.grab_point;
     const tileray initial_veh_face = grabbed_vehicle->face;
 
     const bool veh_has_solid = !empty( grabbed_vehicle->get_avail_parts( VPFLAG_OBSTACLE ) );
@@ -179,7 +195,7 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
                        "grabbed_veh_move: SIDEWAYS dp=(%d,%d) grab=(%d,%d)->(%d,%d)",
                        dp.x(), dp.y(), prev_grab.x(), prev_grab.y(),
                        -( dp.x() + dp_veh.x() ), -( dp.y() + dp_veh.y() ) );
-        u.grab_point = - ( dp + dp_veh );
+        you.grab_point = - ( dp + dp_veh );
         return false;
     } else if( ( dp.x() == prev_grab.x() || dp.y() == prev_grab.y() ) &&
                next_grab.x() != 0 && next_grab.y() != 0 ) {
@@ -211,7 +227,7 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
     // actual strength required to move vehicle.
     int str_req = 0;
     // ARM_STR governs dragging heavy things
-    int str = u.get_arm_str();
+    int str = you.get_arm_str();
 
     bool bad_veh_angle = false;
     bool invalid_veh_turndir = false;
@@ -229,7 +245,7 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
             units::angle face_delta = angle_delta( grabbed_vehicle->face.dir(), my_dir.dir() );
 
             tileray my_pos_dir;
-            tripoint_rel_ms my_angle = u.pos_bub( here ) - grabbed_vehicle->pos_bub( here );
+            tripoint_rel_ms my_angle = you.pos_bub( here ) - grabbed_vehicle->pos_bub( here );
             my_pos_dir.init( my_angle.xy() );
             back_of_vehicle = ( angle_delta( grabbed_vehicle->face.dir(), my_pos_dir.dir() ) > 90_degrees );
             invalid_veh_face = ( face_delta > vehicles::steer_increment * 2 - 1_degrees &&
@@ -261,19 +277,19 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
         }
         //calculate exertion factor and movement penalty
         ///\EFFECT_STR increases speed of dragging vehicles
-        u.mod_moves( -to_moves<int>( 4_seconds )  * str_req / std::max( 1, str ) );
+        you.mod_moves( -to_moves<int>( 4_seconds )  * str_req / std::max( 1, str ) );
         ///\EFFECT_STR decreases stamina cost of dragging vehicles
-        u.burn_energy_all( -200 * str_req / std::max( 1, str ) );
+        you.burn_energy_all( -200 * str_req / std::max( 1, str ) );
         const int ex = dice( 1, 6 ) - 1 + str_req;
         if( ex > str + 1 ) {
             // Pain and movement penalty if exertion exceeds character strength
             add_msg( m_bad, _( "You strain yourself to move the %s!" ), grabbed_vehicle->name );
-            u.mod_moves( -to_moves<int>( 2_seconds ) );
-            u.mod_pain( 1 );
+            you.mod_moves( -to_moves<int>( 2_seconds ) );
+            you.mod_pain( 1 );
         } else if( ex >= str ) {
             // Movement is slow if exertion nearly equals character strength
             add_msg( _( "It takes some time to move the %s." ), grabbed_vehicle->name );
-            u.mod_moves( -to_moves<int>( 2_seconds ) );
+            you.mod_moves( -to_moves<int>( 2_seconds ) );
         }
     } else {
         if( invalid_veh_face ) {
@@ -288,7 +304,7 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
         add_msg_debug( debugmode::DF_ACTIVITY,
                        "grabbed_veh_move: STR FAIL str_req=%d str=%d angle=%d",
                        str_req, str, bad_veh_angle ? 1 : 0 );
-        u.mod_moves( -to_moves<int>( 1_seconds ) );
+        you.mod_moves( -to_moves<int>( 1_seconds ) );
         return true;
     }
 
@@ -334,12 +350,12 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
         // and in roughly the same direction.
         const tripoint_bub_ms new_part_pos = grabbed_vehicle->pos_bub( here ) +
                                              grabbed_vehicle->part( grabbed_part ).precalc[1];
-        const tripoint_bub_ms expected_pos = u.pos_bub( here ) + dp + md_next_grab;
+        const tripoint_bub_ms expected_pos = you.pos_bub( here ) + dp + md_next_grab;
         tripoint_rel_ms actual_dir = tripoint_rel_ms( ( expected_pos - new_part_pos ).xy(), 0 );
 
         bool failed = false;
         bool actual_diff = false;
-        tripoint_rel_ms skip = pushing ? u.grab_point : dp;
+        tripoint_rel_ms skip = pushing ? you.grab_point : dp;
         if( veh_has_solid ) {
             //avoid player collision from vehicle turning
             bool no_player_collision = false;
@@ -347,29 +363,29 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
                 no_player_collision = true;
                 for( const vpart_reference &vp : grabbed_vehicle->get_all_parts() ) {
                     if( grabbed_vehicle->pos_bub( here ) +
-                        vp.part().precalc[1] + actual_dir == u.pos_bub( here ) + skip ) {
+                        vp.part().precalc[1] + actual_dir == you.pos_bub( here ) + skip ) {
                         no_player_collision = false;
                         break;
                     }
                 }
                 if( !no_player_collision ) {
-                    actual_dir += u.grab_point;
+                    actual_dir += you.grab_point;
                     no_player_collision = false;
                     actual_diff = true;
                 }
             }
             if( actual_diff ) {
                 add_msg( _( "You let go of the %s as it turns." ), grabbed_vehicle->disp_name() );
-                u.grab( object_type::NONE );
-                u.grab_point = tripoint_rel_ms::zero;
+                you.grab( object_type::NONE );
+                you.grab_point = tripoint_rel_ms::zero;
             }
         }
         // Set player location to illegal value so it can't collide with vehicle.
-        const tripoint_abs_ms player_prev = u.pos_abs( );
-        u.setpos( here, tripoint_bub_ms::zero, false );
+        const tripoint_abs_ms player_prev = you.pos_abs( );
+        you.setpos( here, tripoint_bub_ms::zero, false );
         std::vector<veh_collision> colls;
         failed = grabbed_vehicle->collision( here, colls, actual_dir, true );
-        u.setpos( player_prev );
+        you.setpos( player_prev );
         if( !colls.empty() ) {
             blocker_name = colls.front().target_name;
         }
@@ -391,14 +407,14 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
         add_msg_debug( debugmode::DF_ACTIVITY,
                        "grabbed_veh_move: COLLISION with '%s' dp_veh=(%d,%d)",
                        blocker_name, dp_veh.x(), dp_veh.y() );
-        u.grab_point = prev_grab;
+        you.grab_point = prev_grab;
         grabbed_vehicle->face = initial_veh_face;
         return true;
     }
 
     //if grab was already released, do not set grab again
-    if( u.grab_point != tripoint_rel_ms::zero ) {
-        u.grab_point = next_grab;
+    if( you.grab_point != tripoint_rel_ms::zero ) {
+        you.grab_point = next_grab;
     }
 
     add_msg_debug( debugmode::DF_ACTIVITY,
@@ -413,8 +429,8 @@ bool game::grabbed_veh_move( const tripoint_rel_ms &dp )
         grabbed_vehicle->check_falling_or_floating();
         if( grabbed_vehicle->is_falling ) {
             add_msg( _( "You let go of the %1$s as it starts to fall." ), grabbed_vehicle->disp_name() );
-            u.grab( object_type::NONE );
-            u.grab_point = tripoint_rel_ms::zero;
+            you.grab( object_type::NONE );
+            you.grab_point = tripoint_rel_ms::zero;
             here.set_seen_cache_dirty( grabbed_vehicle->pos_bub( here ) );
             return true;
         }

@@ -10137,6 +10137,34 @@ void run_view_loop()
                                 sent = false;
                             }
                         }
+                    } else if( action_name == "vehicle_drag" ) {
+                        static int mp_vd_phase = 0;
+                        static auto mp_vd_t0 = std::chrono::steady_clock::now();
+                        if( mp_vd_phase == 0 ) {
+                            mp_vd_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
+                            mp_inv_log( "test: vehicle drag spawn" );
+                            ++mp_vd_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_vd_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_vd_t0 ).count();
+                            if( mp_vd_phase == 1 && mp_vd_ms > 3000 ) {
+                                key_event mp_vd_ke;
+                                mp_vd_ke.code = 3; // north, pulling the grabbed car
+                                client_send_keys( { mp_vd_ke } );
+                                mp_inv_log( "test: vehicle drag step" );
+                                ++mp_vd_phase;
+                                sent = false;
+                            } else if( mp_vd_phase == 2 && mp_vd_ms > 6500 ) {
+                                mp_inv_log( "test: vehicle drag done" );
+                                ++mp_vd_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
                     } else if( action_name == "stale_anchor" ) {
                         static bool mp_sa_sent = false;
                         static auto mp_sa_t0 = std::chrono::steady_clock::now();
@@ -10176,7 +10204,8 @@ void run_view_loop()
                         } else {
                             sent = false;
                         }
-                    } else if( action_name == "swim" || action_name == "mount_swim" ) {
+                    } else if( action_name == "swim" || action_name == "mount_swim" ||
+                               action_name == "phase" ) {
                         static int mp_sw_phase = 0;
                         static auto mp_sw_t0 = std::chrono::steady_clock::now();
                         if( mp_sw_phase == 0 ) {
@@ -10191,11 +10220,13 @@ void run_view_loop()
                                 key_event mp_sw_ke;
                                 mp_sw_ke.code = 2;
                                 client_send_keys( { mp_sw_ke } );
-                                mp_inv_log( "test: swim step" );
+                                mp_inv_log( action_name == "phase" ?
+                                            "test: phase step" : "test: swim step" );
                                 ++mp_sw_phase;
                                 sent = false;
                             } else if( mp_sw_phase == 2 && mp_sw_ms > 5500 ) {
-                                mp_inv_log( "test: swim done" );
+                                mp_inv_log( action_name == "phase" ?
+                                            "test: phase done" : "test: swim done" );
                                 ++mp_sw_phase;
                                 sent = true;
                             } else {
