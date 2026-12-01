@@ -3,6 +3,7 @@
 #include <bitset>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <list>
 #include <map>
@@ -43,6 +44,7 @@
 #include "map_scale_constants.h"
 #include "mapdata.h"
 #include "maptile_fwd.h"
+#include "netplay/netplay.h"
 #include "material.h"
 #include "messages.h"
 #include "mongroup.h"
@@ -171,6 +173,15 @@ void map::process_fields()
                     const tripoint_abs_sm abs_pos( abs_sub.x() + x, abs_sub.y() + y, z );
                     if( !should_tick_submap( abs_pos ) ) {
                         continue;
+                    }
+                    if( std::getenv( "DDA_MP_TEST_TICK_TRACE" ) != nullptr ) {
+                        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                            std::fprintf( f,
+                                          "tick trace kind=field turn=%d x=%d y=%d z=%d\n",
+                                          to_turn<int>( calendar::turn ), abs_pos.x(),
+                                          abs_pos.y(), abs_pos.z() );
+                            std::fclose( f );
+                        }
                     }
                     submap *const current_submap = get_submap_at_grid( tripoint_rel_sm{ x, y, z } );
                     if( current_submap == nullptr ) {

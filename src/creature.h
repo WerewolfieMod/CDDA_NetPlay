@@ -1328,6 +1328,14 @@ class Creature : public viewer
                                         const bodypart_id & ) {}
 
     public:
+        /// DDA MP v4.0a-362: clamp a freshly loaded/created character's needs
+        /// clock to the current world time. A headless client profile starts
+        /// at turn zero; without this the first update_body() applies months
+        /// of hunger/thirst/sleep in one step.
+        void set_last_updated( const time_point &t ) {
+            last_updated = t;
+        }
+
         // Keep a count of moves passed in which resets every 100 turns as a result of practicing archery proficiency
         // This is done this way in order to not destroy focus since `do_aim` is on a per-move basis.
         int archery_aim_counter = 0;

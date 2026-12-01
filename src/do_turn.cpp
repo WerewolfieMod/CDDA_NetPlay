@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 #include <map>
 #include <memory>
@@ -46,6 +47,7 @@
 #include "help.h"
 #include "input.h"
 #include "input_context.h"
+#include "item.h"
 #include "item_wakeup.h"
 #include "magic_enchantment.h"
 #include "map.h"
@@ -478,6 +480,54 @@ void monmove()
     g->cleanup_dead();
 }
 
+/* DDA MP v4.0a-362: deterministic objects for the split double-tick test.
+ * They sit next to the host, well inside the overlap between the host bubble
+ * and a region teleported 40 tiles east. Active field/item/vehicle trace lines
+ * must appear once per world turn, not once per map instance. */
+static void mp_test_split_trace_fixture()
+{
+    if( std::getenv( "DDA_MP_TEST_SPLIT_TRACE" ) == nullptr ) {
+        return;
+    }
+    static bool placed = false;
+    if( placed ) {
+        return;
+    }
+    placed = true;
+    map &host = g->mp_host_map();
+    const tripoint_bub_ms p = get_avatar().pos_bub();
+    const tripoint_bub_ms field_pos = p + tripoint_rel_ms( 0, 2, 0 );
+    const tripoint_bub_ms item_pos = p + tripoint_rel_ms( 2, 0, 0 );
+    const tripoint_bub_ms veh_pos = p + tripoint_rel_ms( 4, 0, 0 );
+    int field_ok = 0;
+    int item_ok = 0;
+    int veh_ok = 0;
+    if( host.inbounds( field_pos ) ) {
+        field_ok = host.add_field( field_pos, field_type_id( "fd_smoke" ), 1,
+                                   1_hours ) ? 1 : 0;
+    }
+    if( host.inbounds( item_pos ) && host.i_at( item_pos ).empty() ) {
+        host.add_item_or_charges( item_pos, item( itype_id( "candle_lit" ) ), false );
+        item_ok = 1;
+    }
+    if( host.inbounds( veh_pos ) && !host.veh_at( veh_pos ) ) {
+        vehicle *veh = host.add_vehicle( vproto_id( "bicycle" ), veh_pos, 0_degrees, 0,
+                                         veh_spawn_status::PRISTINE, false, true );
+        veh_ok = veh != nullptr ? 1 : 0;
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        const tripoint_abs_ms fp = host.get_abs( field_pos );
+        const tripoint_abs_ms ip = host.get_abs( item_pos );
+        const tripoint_abs_ms vp = host.get_abs( veh_pos );
+        std::fprintf( f,
+                      "test split fixture field=%d,%d,%d item=%d,%d,%d veh=%d,%d,%d "
+                      "ok=%d%d%d\n",
+                      fp.x(), fp.y(), fp.z(), ip.x(), ip.y(), ip.z(),
+                      vp.x(), vp.y(), vp.z(), field_ok, item_ok, veh_ok );
+        std::fclose( f );
+    }
+}
+
 /* DDA MP v4.0a-143 (bubble split, step 4): the world turn the host just ran
  * for its own bubble, repeated for one split region. Called with the region's
  * map/viewer/creature tracker active, so every map-bound pass below describes
@@ -502,7 +552,36 @@ void tick_split_region( Character &viewer )
         m.set_submap_tick_filter( [&host_map]( const tripoint_abs_sm & p ) {
             return !host_map.contains_abs_submap_xy( p );
         } );
+        if( std::getenv( "DDA_MP_TEST_SPLIT_TRACE" ) != nullptr ) {
+            const tripoint_abs_sm origin = m.get_abs_sub();
+            const int size = m.getmapsize();
+            int overlap = 0;
+            int outside = 0;
+            int tick_overlap = 0;
+            for( int x = 0; x < size; ++x ) {
+                for( int y = 0; y < size; ++y ) {
+                    const tripoint_abs_sm a( origin.x() + x, origin.y() + y, origin.z() );
+                    if( host_map.contains_abs_submap_xy( a ) ) {
+                        ++overlap;
+                        if( m.should_tick_submap( a ) ) {
+                            ++tick_overlap;
+                        }
+                    } else {
+                        ++outside;
+                    }
+                }
+            }
+            if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                std::fprintf( f,
+                              "test split tick trace turn=%d abs=%d,%d,%d overlap=%d "
+                              "outside=%d tick_overlap=%d\n",
+                              to_turn<int>( calendar::turn ), origin.x(), origin.y(),
+                              origin.z(), overlap, outside, tick_overlap );
+                std::fclose( f );
+            }
+        }
     }
+    mp_test_split_trace_fixture();
     m.build_floor_caches();
     m.process_falling();
     m.vehmove();

@@ -765,6 +765,9 @@ std::unique_ptr<vehicle> map::detach_vehicle( vehicle *veh )
         debugmsg( "map::detach_vehicle was passed nullptr" );
         return std::unique_ptr<vehicle>();
     }
+    // DDA MP v4.0a-362: never leave a follow-target key pointing at a
+    // vehicle that is about to leave the map / be destroyed.
+    netplay::clear_vehicle_follow_target( *veh );
 
     int z = veh->sm_pos.z();
     if( z < -OVERMAP_DEPTH || z > OVERMAP_HEIGHT ) {
@@ -970,6 +973,33 @@ void map::resolve_appliance_grid_power()
     }
 }
 
+/* DDA MP v4.0a-362: targeted split-region trace. Only active with
+ * DDA_MP_TEST_TICK_TRACE; every actually-ticked submap/vehicle is logged so a
+ * pair test can prove host and region never process the same tile twice. */
+static bool mp_tick_trace_enabled()
+{
+    static const bool enabled = std::getenv( "DDA_MP_TEST_TICK_TRACE" ) != nullptr;
+    return enabled;
+}
+
+static void mp_tick_trace( const char *kind, const tripoint_abs_sm &p, int extra = -1 )
+{
+    if( !mp_tick_trace_enabled() ) {
+        return;
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        if( extra >= 0 ) {
+            std::fprintf( f, "tick trace kind=%s turn=%d x=%d y=%d z=%d extra=%d\n",
+                          kind, to_turn<int>( calendar::turn ), p.x(), p.y(), p.z(),
+                          extra );
+        } else {
+            std::fprintf( f, "tick trace kind=%s turn=%d x=%d y=%d z=%d\n",
+                          kind, to_turn<int>( calendar::turn ), p.x(), p.y(), p.z() );
+        }
+        std::fclose( f );
+    }
+}
+
 void map::vehmove()
 {
     // give vehicles movement points
@@ -987,6 +1017,17 @@ void map::vehmove()
             const tripoint_abs_sm veh_sm = project_to<coords::sm>( veh->pos_abs() );
             if( !should_tick_submap( veh_sm ) ) {
                 continue;
+            }
+            if( mp_tick_trace_enabled() ) {
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    const tripoint_abs_ms vp = veh->pos_abs();
+                    std::fprintf( f,
+                                  "tick trace kind=vehicle turn=%d x=%d y=%d z=%d "
+                                  "vx=%d vy=%d\n",
+                                  to_turn<int>( calendar::turn ), veh_sm.x(), veh_sm.y(),
+                                  veh_sm.z(), vp.x(), vp.y() );
+                    std::fclose( f );
+                }
             }
             if( veh->is_following ) {
                 veh->drive_to_local_target( this, player_pos, true );
@@ -6625,6 +6666,7 @@ void map::process_items()
             if( !should_tick_submap( abs_pos ) ) {
                 continue;
             }
+            mp_tick_trace( "veh_items", abs_pos );
             submap *const current_submap = get_submap_at_grid( tripoint_rel_sm( pos ) );
             if( current_submap == nullptr ) {
                 debugmsg( "Tried to process items at (%d,%d,%d) but the submap is not loaded", pos.x, pos.y,
@@ -6650,6 +6692,7 @@ void map::process_items()
                       local_pos.to_string() );
             continue;
         }
+        mp_tick_trace( "active_items", abs_pos );
         // TODO: fix point types
         process_items_in_submap( *current_submap, local_pos );
         if( current_submap->active_items.empty() ) {

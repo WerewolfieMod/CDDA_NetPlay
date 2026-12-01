@@ -541,6 +541,11 @@ static bool avatar_create_flow( const std::string &nick )
         auto_pc.set_speed_base( 100 );
         auto_pc.set_stamina( auto_pc.get_stamina_max() );
         auto_pc.set_moves( 100 );
+        // DDA MP v4.0a-362: a freshly constructed avatar has last_updated at
+        // turn zero. The host would then apply months of needs on its first
+        // body update (dehydration, starvation, sleep deprivation). Stamp the
+        // profile with the current world time before serializing it.
+        auto_pc.set_last_updated( calendar::turn );
         // A bag gives the test avatar pockets; without one every i_add falls
         // back to wielding the item, which item-based goals do not see.
         item bag( itype_id( "backpack" ), calendar::turn );
@@ -581,6 +586,8 @@ static bool avatar_create_flow( const std::string &nick )
         return false;
     }
     pc.add_profession_items();
+    // DDA MP v4.0a-362: same stale-clock repair as the headless path.
+    pc.set_last_updated( calendar::turn );
     std::ostringstream os;
     JsonOut jo( os );
     pc.serialize( jo );
@@ -1847,25 +1854,46 @@ static void mp_run_pickup( const std::string &text )
         // stable uid without opening the selector.
         if( const char *auto_pick = std::getenv( "DDA_MP_TEST_PICKUP_AUTO" );
             auto_pick != nullptr && auto_pick[0] != '\0' ) {
-            // Prefer the damaged twin so the test proves uid addressing, not
-            // just "first item of this type".
+            // DDA MP v4.0a-362: targeted cargo/quantity test. A type filter
+            // selects the row (cargo rows are appended after ground rows), and
+            // an optional count exercises the uid:count pickup wire form.
+            const char *want_type = std::getenv( "DDA_MP_TEST_PICKUP_TYPE" );
             int choose = -1;
-            for( int i = 0; i < static_cast<int>( pkt.entries.size() ); ++i ) {
-                if( pkt.entries[i].damage > 0 ) {
-                    choose = i;
-                    break;
+            if( want_type != nullptr && want_type[0] != '\0' ) {
+                for( int i = static_cast<int>( pkt.entries.size() ) - 1; i >= 0; --i ) {
+                    if( pkt.entries[i].id == want_type ) {
+                        choose = i;
+                        break;
+                    }
+                }
+            } else {
+                // Prefer the damaged twin so the test proves uid addressing,
+                // not just "first item of this type".
+                for( int i = 0; i < static_cast<int>( pkt.entries.size() ); ++i ) {
+                    if( pkt.entries[i].damage > 0 ) {
+                        choose = i;
+                        break;
+                    }
+                }
+                if( choose < 0 ) {
+                    choose = static_cast<int>( pkt.entries.size() ) - 1;
                 }
             }
-            if( choose < 0 ) {
-                choose = static_cast<int>( pkt.entries.size() ) - 1;
-            }
             if( choose >= 0 && !pkt.entries[choose].uid.empty() ) {
+                const char *want_count_env = std::getenv( "DDA_MP_TEST_PICKUP_COUNT" );
+                const int want_count = want_count_env != nullptr ?
+                                       std::max( 1, std::atoi( want_count_env ) ) : 1;
+                std::string uid = pkt.entries[choose].uid;
+                if( want_count > 1 ) {
+                    uid += ":" + std::to_string( want_count );
+                }
                 netplay::client_send_pickup_action(
-                    pkt.header.generation, { choose }, 0,
-                    { pkt.entries[choose].uid } );
-                mp_inv_log( string_format( "pickup: auto uid row=%d uid=%s dmg=%d",
-                                           choose, pkt.entries[choose].uid.c_str(),
-                                           pkt.entries[choose].damage ) );
+                    pkt.header.generation, { choose }, 0, { uid } );
+                mp_inv_log( string_format(
+                                "pickup: auto uid row=%d uid=%s dmg=%d type=%s count=%d avail=%d",
+                                choose, pkt.entries[choose].uid.c_str(),
+                                pkt.entries[choose].damage, pkt.entries[choose].id.c_str(),
+                                want_count, pkt.entries[choose].charges ) );
             }
             return;
         }
@@ -10051,6 +10079,214 @@ void run_view_loop()
                             } else if( mp_ap_phase == 5 && mp_ap_ms > 11000 ) {
                                 mp_inv_log( "test: autopilot done" );
                                 ++mp_ap_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "autopilot_follow" ) {
+                        // DDA MP v4.0a-362: verify the follow target belongs
+                        // to the session avatar before and after stopping.
+                        static int mp_af_phase = 0;
+                        static auto mp_af_t0 = std::chrono::steady_clock::now();
+                        if( mp_af_phase == 0 ) {
+                            mp_af_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
+                            mp_inv_log( "test: autopilot follow spawn" );
+                            ++mp_af_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_af_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_af_t0 ).count();
+                            if( mp_af_phase == 1 && mp_af_ms > 2500 ) {
+                                netplay::client_send_intent( "vehicle_autopilot", 0, { 0 } );
+                                mp_inv_log( "test: autopilot follow on" );
+                                ++mp_af_phase;
+                                sent = false;
+                            } else if( mp_af_phase == 2 && mp_af_ms > 5000 ) {
+                                netplay::client_send_intent(
+                                    "test_autopilot_verify", 0, { 1 } );
+                                mp_inv_log( "test: autopilot follow verify" );
+                                ++mp_af_phase;
+                                sent = false;
+                            } else if( mp_af_phase == 3 && mp_af_ms > 7500 ) {
+                                netplay::client_send_intent( "vehicle_autopilot", 0, { 1 } );
+                                mp_inv_log( "test: autopilot follow stop" );
+                                ++mp_af_phase;
+                                sent = false;
+                            } else if( mp_af_phase == 4 && mp_af_ms > 9500 ) {
+                                netplay::client_send_intent(
+                                    "test_autopilot_verify", 0, { 0 } );
+                                mp_inv_log( "test: autopilot stop verify" );
+                                ++mp_af_phase;
+                                sent = false;
+                            } else if( mp_af_phase == 5 && mp_af_ms > 11500 ) {
+                                mp_inv_log( "test: autopilot follow done" );
+                                ++mp_af_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "stale_anchor" ) {
+                        static bool mp_sa_sent = false;
+                        static auto mp_sa_t0 = std::chrono::steady_clock::now();
+                        if( !mp_sa_sent ) {
+                            if( std::chrono::steady_clock::now() - mp_sa_t0 <
+                                std::chrono::seconds( 3 ) ) {
+                                sent = false;
+                            } else {
+                                mp_sa_sent = true;
+                                const tripoint_abs_ms p = get_avatar().pos_abs();
+                                netplay::client_send_intent_stale_anchor(
+                                    "examine_at", 0, { 1, 0 }, "",
+                                    p.x() + 5, p.y() + 5, p.z() );
+                                mp_inv_log( "test: stale anchor sent" );
+                                sent = true;
+                            }
+                        } else {
+                            sent = true;
+                        }
+                    } else if( action_name == "idle" ) {
+                        static const auto mp_idle_t0 = std::chrono::steady_clock::now();
+                        static auto mp_idle_last_wait =
+                            std::chrono::steady_clock::now() - std::chrono::seconds( 10 );
+                        const char *idle_env = std::getenv( "DDA_MP_TEST_IDLE_SEC" );
+                        const int idle_sec = idle_env != nullptr ?
+                                             std::max( 1, std::atoi( idle_env ) ) : 45;
+                        if( std::getenv( "DDA_MP_TEST_IDLE_WAIT" ) != nullptr &&
+                            std::chrono::steady_clock::now() - mp_idle_last_wait >
+                            std::chrono::seconds( 2 ) ) {
+                            mp_idle_last_wait = std::chrono::steady_clock::now();
+                            netplay::client_send_client_action( ACTION_WAIT );
+                        }
+                        if( std::chrono::steady_clock::now() - mp_idle_t0 >
+                            std::chrono::seconds( idle_sec ) ) {
+                            mp_inv_log( "test: idle done" );
+                            sent = true;
+                        } else {
+                            sent = false;
+                        }
+                    } else if( action_name == "swim" || action_name == "mount_swim" ) {
+                        static int mp_sw_phase = 0;
+                        static auto mp_sw_t0 = std::chrono::steady_clock::now();
+                        if( mp_sw_phase == 0 ) {
+                            mp_sw_t0 = std::chrono::steady_clock::now();
+                            mp_sw_phase = 1;
+                            sent = false;
+                        } else {
+                            const long long mp_sw_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_sw_t0 ).count();
+                            if( mp_sw_phase == 1 && mp_sw_ms > 3000 ) {
+                                key_event mp_sw_ke;
+                                mp_sw_ke.code = 2;
+                                client_send_keys( { mp_sw_ke } );
+                                mp_inv_log( "test: swim step" );
+                                ++mp_sw_phase;
+                                sent = false;
+                            } else if( mp_sw_phase == 2 && mp_sw_ms > 5500 ) {
+                                mp_inv_log( "test: swim done" );
+                                ++mp_sw_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "stairs" || action_name == "ramp" ||
+                               action_name == "mount_stairs" ) {
+                        static int mp_st_phase = 0;
+                        static auto mp_st_t0 = std::chrono::steady_clock::now();
+                        if( mp_st_phase == 0 ) {
+                            mp_st_t0 = std::chrono::steady_clock::now();
+                            mp_st_phase = 1;
+                            sent = false;
+                        } else {
+                            const long long mp_st_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_st_t0 ).count();
+                            if( mp_st_phase == 1 && mp_st_ms > 3000 ) {
+                                netplay::client_send_client_action( ACTION_MOVE_UP );
+                                mp_inv_log( "test: stairs up" );
+                                ++mp_st_phase;
+                                sent = false;
+                            } else if( mp_st_phase == 2 && mp_st_ms > 5500 ) {
+                                mp_inv_log( "test: stairs done" );
+                                ++mp_st_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "cargo_pickup" ) {
+                        static int mp_cp_phase = 0;
+                        static auto mp_cp_t0 = std::chrono::steady_clock::now();
+                        static const auto mp_cp_start = std::chrono::steady_clock::now();
+                        if( mp_cp_phase == 0 ) {
+                            if( std::chrono::steady_clock::now() - mp_cp_start <
+                                std::chrono::seconds( 4 ) ) {
+                                sent = false;
+                            } else {
+                                mp_cp_t0 = std::chrono::steady_clock::now();
+                                netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
+                                mp_inv_log( "test: cargo spawn" );
+                                ++mp_cp_phase;
+                                sent = false;
+                            }
+                        } else {
+                            const long long mp_cp_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_cp_t0 ).count();
+                            if( mp_cp_phase == 1 && mp_cp_ms > 2500 ) {
+                                netplay::client_send_intent(
+                                    "test_cargo_pickup_list", 0, {} );
+                                mp_inv_log( "test: cargo list" );
+                                ++mp_cp_phase;
+                                sent = false;
+                            } else if( mp_cp_phase == 2 && mp_cp_ms > 4500 ) {
+                                netplay::client_send_intent(
+                                    "test_cargo_pickup_verify", 0, {} );
+                                mp_inv_log( "test: cargo verify" );
+                                ++mp_cp_phase;
+                                sent = false;
+                            } else if( mp_cp_phase == 3 && mp_cp_ms > 6500 ) {
+                                mp_inv_log( "test: cargo done" );
+                                ++mp_cp_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "travel_drive" ) {
+                        static int mp_td_phase = 0;
+                        static auto mp_td_t0 = std::chrono::steady_clock::now();
+                        static const auto mp_td_start = std::chrono::steady_clock::now();
+                        if( mp_td_phase == 0 ) {
+                            if( std::chrono::steady_clock::now() - mp_td_start <
+                                std::chrono::seconds( 4 ) ) {
+                                sent = false;
+                            } else {
+                                mp_td_t0 = std::chrono::steady_clock::now();
+                                netplay::client_send_intent(
+                                    "test_travel_drive_setup", 0, {} );
+                                mp_inv_log( "test: travel drive setup" );
+                                ++mp_td_phase;
+                                sent = false;
+                            }
+                        } else {
+                            const long long mp_td_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_td_t0 ).count();
+                            if( mp_td_phase == 1 && mp_td_ms > 4500 ) {
+                                netplay::client_send_intent(
+                                    "test_travel_drive_verify", 0, {} );
+                                mp_inv_log( "test: travel drive verify" );
+                                ++mp_td_phase;
+                                sent = false;
+                            } else if( mp_td_phase == 2 && mp_td_ms > 7000 ) {
+                                mp_inv_log( "test: travel drive done" );
+                                ++mp_td_phase;
                                 sent = true;
                             } else {
                                 sent = false;

@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-361";
+static constexpr const char *NETPLAY_VERSION = "4.0a-362";
 
 std::string data_manifest_hash()
 {
@@ -3602,8 +3602,10 @@ bool host_pop_inventory_settings( int &sid, int &node, int &generation, std::str
     return true;
 }
 
-bool client_send_intent( const std::string &action, int generation,
-                         const std::vector<int> &args, const std::string &data )
+static bool client_send_intent_wire( const std::string &action, int generation,
+                                     const std::vector<int> &args, const std::string &data,
+                                     bool has_anchor, int anchor_x, int anchor_y,
+                                     int anchor_z )
 {
     if( !state.connected ) {
         return false;
@@ -3628,16 +3630,35 @@ bool client_send_intent( const std::string &action, int generation,
     // DDA MP v4.0a-360: mirror avatar position at send time. Spatial actions
     // use it to reject intents that were built for a tile the client no
     // longer stands on.
-    if( g != nullptr ) {
-        const tripoint_abs_ms anchor = get_avatar().pos_abs();
+    if( has_anchor ) {
         p.push_back( 1 );
-        put_i32( p, anchor.x() );
-        put_i32( p, anchor.y() );
-        put_i32( p, anchor.z() );
+        put_i32( p, anchor_x );
+        put_i32( p, anchor_y );
+        put_i32( p, anchor_z );
     } else {
         p.push_back( 0 );
     }
     return client_send_on( state.client_sock, frame::INTENT, p );
+}
+
+bool client_send_intent( const std::string &action, int generation,
+                         const std::vector<int> &args, const std::string &data )
+{
+    if( g == nullptr ) {
+        return client_send_intent_wire( action, generation, args, data, false, 0, 0, 0 );
+    }
+    const tripoint_abs_ms anchor = get_avatar().pos_abs();
+    return client_send_intent_wire( action, generation, args, data, true,
+                                    anchor.x(), anchor.y(), anchor.z() );
+}
+
+bool client_send_intent_stale_anchor( const std::string &action, int generation,
+                                      const std::vector<int> &args,
+                                      const std::string &data, int anchor_x,
+                                      int anchor_y, int anchor_z )
+{
+    return client_send_intent_wire( action, generation, args, data, true,
+                                    anchor_x, anchor_y, anchor_z );
 }
 
 bool host_pop_intent( intent_request &out )

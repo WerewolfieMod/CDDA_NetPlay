@@ -3619,6 +3619,18 @@ void npc::npc_update_body()
 
 void npc::on_load( map *here )
 {
+    // DDA MP v4.0a-362: a session avatar is frozen while its player is away.
+    // Do not apply offline needs/effects when it is reloaded; the player did
+    // not get to eat, drink or sleep during that time.
+    if( netplay::is_session_avatar( *this ) ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+            std::fprintf( f, "session avatar on_load frozen thirst=%d hunger=%d sleep=%d\n",
+                          get_thirst(), get_hunger(), get_sleepiness() );
+            std::fclose( f );
+        }
+        last_updated = calendar::turn;
+        return;
+    }
     const auto advance_effects = [&]( const time_duration & elapsed_dur ) {
         for( auto &elem : *effects ) {
             for( auto &_effect_it : elem.second ) {

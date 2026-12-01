@@ -3585,11 +3585,22 @@ void game::draw_critter( const Creature &critter, const tripoint_bub_ms &center 
     // it whenever the host has a clear line of sight, even if the host's
     // light/seen cache has not caught up with the client's own light (the
     // client frame is built with the client as viewer and always sees it).
-    if( critter.is_npc() && netplay::is_session_avatar( *critter.as_npc() ) &&
-        here.sees( u.pos_bub( here ), critter_pos,
-                   rl_dist( u.pos_bub( here ), critter_pos ) ) ) {
-        critter.draw( w_terrain, point_bub_ms( center.xy() ), false );
-        return;
+    // DDA MP v4.0a-362: the LOS fallback must still honour stealth and
+    // underwater hiding; map::sees() only checks geometry.
+    if( critter.is_npc() ) {
+        static const json_character_flag mp_flag_invisible( "INVISIBLE" );
+        const npc &remote = *critter.as_npc();
+        const bool hidden_underwater =
+            !u.is_underwater() && remote.is_underwater() &&
+            here.has_flag( ter_furn_flag::TFLAG_SWIM_UNDER, critter_pos );
+        if( netplay::is_session_avatar( remote ) && !remote.is_invisible() &&
+            !remote.has_effect_with_flag( mp_flag_invisible ) &&
+            !hidden_underwater &&
+            here.sees( u.pos_bub( here ), critter_pos,
+                       rl_dist( u.pos_bub( here ), critter_pos ) ) ) {
+            critter.draw( w_terrain, point_bub_ms( center.xy() ), false );
+            return;
+        }
     }
     const_dialogue d( get_const_talker_for( u ), get_const_talker_for( critter ) );
     const enchant_cache::special_vision sees_with_special = u.enchantment_cache->get_vision( d );
@@ -9168,8 +9179,15 @@ void game::on_move_effects( Character &you )
 
     if( you.is_running() ) {
         // If mounted, don't break trot
-        if( !you.is_mounted() && !you.can_run() && you.is_avatar() ) {
-            you.as_avatar()->reset_move_mode();
+        if( !you.is_mounted() && !you.can_run() ) {
+            // DDA MP v4.0a-362: session avatars are NPCs, so the old
+            // avatar-only reset left them stuck in run mode while winded.
+            if( you.is_avatar() ) {
+                you.as_avatar()->reset_move_mode();
+            } else {
+                static const move_mode_id mp_move_mode_walk( "walk" );
+                you.set_movement_mode( mp_move_mode_walk );
+            }
         }
         if( you.get_stamina() <= 0 ) {
             you.add_effect( effect_winded, 10_turns );

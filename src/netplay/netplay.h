@@ -761,6 +761,9 @@ bool host_send_native_trade( int sid, npc &who, int cost );
 /// switched off (or the host session shuts down).
 void set_vehicle_follow_target( const vehicle &veh, const character_id &id );
 void clear_vehicle_follow_target( const vehicle &veh );
+/// DDA MP v4.0a-362: drop every follow/autopilot target owned by a character
+/// that disconnected or died, so a car cannot start following the host.
+void clear_vehicle_follow_targets_for( const character_id &id );
 Character *vehicle_follow_target( const vehicle &veh );
 Character &vehicle_follow_target_or( const vehicle &veh, Character &fallback );
 /// DDA MP v4.0a-342: stream this session's missions as JSON for mission_ui.
@@ -884,6 +887,12 @@ bool host_pop_inventory_settings( int &sid, int &node, int &generation, std::str
 bool client_send_intent( const std::string &action, int generation,
                          const std::vector<int> &args,
                          const std::string &data = std::string() );
+/// DDA MP v4.0a-362 test hook: send an intent whose spatial anchor is
+/// deliberately wrong, so the host's stale-anchor guard can be exercised.
+bool client_send_intent_stale_anchor( const std::string &action, int generation,
+                                      const std::vector<int> &args,
+                                      const std::string &data, int anchor_x,
+                                      int anchor_y, int anchor_z );
 /// Host main thread: pop one unhandled intent (unknown action ids).
 bool host_pop_intent( intent_request &out );
 

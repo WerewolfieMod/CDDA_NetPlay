@@ -2121,12 +2121,107 @@ static void mp_refresh_host_view_after_bind()
     }
 }
 
+/* DDA MP v4.0a-362: deterministic terrain/mount fixtures for the player-path
+ * tests. The session avatar is the only player body in these runs, so the
+ * fixture can freely reshape the few tiles it needs. */
+static void mp_test_player_path_fixture( npc &av )
+{
+    const char *mode_env = std::getenv( "DDA_MP_TEST_PLAYER_PATH" );
+    if( mode_env == nullptr || mode_env[0] == '\0' ) {
+        return;
+    }
+    static bool fixture_done = false;
+    if( fixture_done ) {
+        return;
+    }
+    fixture_done = true;
+    const std::string mode( mode_env );
+    const bool do_mount = mode == "mount_swim" || mode == "mount_stairs";
+    const bool do_swim = mode == "swim" || mode == "mount_swim";
+    const bool do_stairs = mode == "stairs" || mode == "mount_stairs";
+    const bool do_ramp = mode == "ramp";
+    map &here = get_map();
+    const auto clear_tile = [&]( const tripoint_bub_ms & p ) {
+        if( here.inbounds( p ) ) {
+            here.furn_set( p, furn_str_id::NULL_ID() );
+            here.i_clear( p );
+        }
+    };
+    int mounted = 0;
+    if( do_mount ) {
+        static const point mount_offs[] = { { 0, -1 }, { -1, 0 }, { 0, 1 }, { 1, 0 } };
+        for( const point &off : mount_offs ) {
+            const tripoint_bub_ms hp = av.pos_bub() + tripoint_rel_ms( off.x, off.y, 0 );
+            if( !here.inbounds( hp ) || here.veh_at( hp ) || !g->is_empty( hp ) ||
+                !here.passable( hp ) ) {
+                continue;
+            }
+            monster *horse = g->place_critter_at( mtype_id( "mon_horse" ), hp );
+            if( horse != nullptr ) {
+                horse->friendly = 1;
+                av.mount_creature( *horse );
+                mounted = av.is_mounted() ? 1 : 0;
+                break;
+            }
+        }
+    }
+    const tripoint_bub_ms cur = av.pos_bub();
+    int above_ok = 0;
+    if( do_swim ) {
+        const tripoint_bub_ms east = cur + tripoint_rel_ms( 1, 0, 0 );
+        if( here.inbounds( east ) ) {
+            clear_tile( east );
+            here.ter_set( east, ter_id( "t_water_dp" ), false );
+        }
+    }
+    if( do_stairs || do_ramp ) {
+        clear_tile( cur );
+        here.ter_set( cur, ter_id( do_ramp ? "t_ramp_up_high" : "t_stairs_up" ),
+                      false );
+        const tripoint_bub_ms above = cur + tripoint_rel_ms( 0, 0, 1 );
+        if( here.inbounds( above ) ) {
+            clear_tile( above );
+            here.ter_set( above, ter_id( "t_floor" ), false );
+            above_ok = here.passable( above ) ? 1 : 0;
+        }
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test player path fixture mode=%s mount=%d at=%d,%d,%d "
+                      "above_ok=%d swim_east=%d\n",
+                      mode.c_str(), mounted, cur.x(), cur.y(), cur.z(), above_ok,
+                      do_swim ? 1 : 0 );
+        std::fclose( f );
+    }
+}
+
+/* DDA MP v4.0a-362: a remote action mutated the world the host is showing.
+ * The host pump used to refresh only the client's own frame, leaving the
+ * host's terrain/vehicle window on the previous frame until the host moved.
+ * Mark the host view dirty whenever a remote key/action/intent was handled. */
+static void mp_mark_host_view_dirty()
+{
+    if( !host_is_running() || g == nullptr ) {
+        return;
+    }
+    g->mp_host_map().invalidate_visibility_cache();
+    g->invalidate_main_ui_adaptor();
+}
+
 static void av_wake( const shared_ptr_fast<npc> &npc_ptr )
 {
+    // DDA MP v4.0a-362: resuming a frozen session avatar must not replay the
+    // disconnected interval as hunger/thirst/sleep loss. A profile created
+    // with oxygen=0 must also not start drowning on its first breath.
+    npc_ptr->set_last_updated( calendar::turn );
+    if( npc_ptr->oxygen <= 0 ) {
+        npc_ptr->oxygen = npc_ptr->get_oxygen_max();
+    }
     npc_ptr->remove_effect( effect_sleep );
     npc_ptr->wake_up();
     av_fix_vehicle_state( *npc_ptr );
     av_fix_identity( *npc_ptr );
+    mp_test_player_path_fixture( *npc_ptr );
     // DDA MP test hook: spawn a charged golf cart under the first session
     // avatar and board it, so an automated run can verify engine start and
     // pldrive on the client without touching the user's world.
@@ -2416,6 +2511,14 @@ static void host_handle_one_avatar_op( const avatar_op &op )
             jo.allow_omitted_members();
             npc_ptr = make_shared_fast<npc>();
             npc_ptr->deserialize( jo );
+            // DDA MP v4.0a-362: old clients (and the native creator before
+            // this fix) serialize last_updated=0. Trust the host clock, not
+            // the profile, or the first update_body() applies years of needs.
+            npc_ptr->set_last_updated( calendar::turn );
+            // A headless profile starts with oxygen=0 and the frozen on_load
+            // path no longer refills it; start the session with full breath.
+            npc_ptr->oxygen = npc_ptr->get_oxygen_max();
+            npc_ptr->set_underwater( false );
             // DDA MP: player profiles carry no NPC class; repair the identity
             // before the avatar enters the world (also done on every resume).
             av_fix_identity( *npc_ptr );
@@ -2439,10 +2542,13 @@ static void host_handle_one_avatar_op( const avatar_op &op )
                 }
                 if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
                     std::fprintf( f,
-                                  "avatar create parts=%d vitals=%d speed=%d hp=%d/%d nick=%s\n",
+                                  "avatar create parts=%d vitals=%d speed=%d hp=%d/%d "
+                                  "thirst=%d hunger=%d sleep=%d nick=%s\n",
                                   static_cast<int>( parts.size() ), vitals,
                                   npc_ptr->get_speed(), npc_ptr->get_hp(),
-                                  npc_ptr->get_hp_max(), op.nick.c_str() );
+                                  npc_ptr->get_hp_max(), npc_ptr->get_thirst(),
+                                  npc_ptr->get_hunger(), npc_ptr->get_sleepiness(),
+                                  op.nick.c_str() );
                     std::fclose( f );
                 }
             }
@@ -2649,7 +2755,13 @@ static void av_prune_dead_sessions()
                     const tripoint_bub_ms lost_pos = lost->pos_bub();
                     if( lost_here.inbounds( lost_pos ) ) {
                         if( const optional_vpart_position vp = lost_here.veh_at( lost_pos ) ) {
-                            vp->vehicle().cruise_velocity = 0;
+                            vehicle &lost_veh = vp->vehicle();
+                            lost_veh.cruise_velocity = 0;
+                            lost_veh.is_following = false;
+                            lost_veh.is_patrolling = false;
+                            lost_veh.autopilot_on = false;
+                            lost_veh.is_autodriving = false;
+                            clear_vehicle_follow_target( lost_veh );
                         }
                     }
                     lost->controlling_vehicle = false;
@@ -2657,6 +2769,10 @@ static void av_prune_dead_sessions()
                                                 it->first, lost_pos.x(), lost_pos.y() ) );
                 }
             }
+            // DDA MP v4.0a-362: also release follow/autopilot cars that are
+            // not under the disconnected avatar's feet, or they would fall
+            // back to following the host player.
+            clear_vehicle_follow_targets_for( character_id( it->second ) );
             av_acted_since_tick.erase( it->first );
             av_waiting_for_turn.erase( it->first );
             av_move_pool.erase( it->first );
@@ -3147,7 +3263,9 @@ void host_pump_avatar_keys()
     }
     netplay::sid_key sk;
     int mp_steps = 0;
+    bool mp_any_key = false;
     while( netplay::host_pop_sid_key( sk ) ) {
+        mp_any_key = true;
         // DDA MP v4.0a-90: with long wait the step is refunded, so a queued
         // burst could move the avatar many tiles in one pump. Keep the burst
         // to one step per pump; the input loop calls this ~100/s.
@@ -3472,6 +3590,11 @@ void host_pump_avatar_keys()
                 }
             }
             if( npc_ptr->is_mounted() && !npc_ptr->check_mount_will_move( dst ) ) {
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f, "test mount fear blocked sid=%d dst=%d,%d\n",
+                                  sk.sid, dst.x(), dst.y() );
+                    std::fclose( f );
+                }
                 av_move_pool[sk.sid] = std::max(
                                            0, npc_ptr->get_moves() -
                                            static_cast<int>( npc_ptr->get_speed() * 0.2 ) );
@@ -3505,6 +3628,13 @@ void host_pump_avatar_keys()
                                 sk.sid, "The %s cannot swim while it is carrying you!",
                                 { mp_creature_arg( mount ) }, static_cast<int>( m_warning ) );
                         }
+                        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                            std::fprintf( f,
+                                          "test mount swim blocked sid=%d dst=%d,%d mount=%s\n",
+                                          sk.sid, dst.x(), dst.y(),
+                                          mount != nullptr ? mount->get_name().c_str() : "-" );
+                            std::fclose( f );
+                        }
                         break;
                     }
                 }
@@ -3527,6 +3657,10 @@ void host_pump_avatar_keys()
             } else if( ( fromSwimmable || fromDeepWater ) &&
                        ( !toSwimmable || !toDeepWater || toBoat ) ) {
                 npc_ptr->is_swimming = false;
+                // DDA MP v4.0a-362: leaving water must also clear the
+                // underwater flag, or the avatar keeps drowning/vision
+                // penalties while standing on dry land.
+                npc_ptr->set_underwater( false );
             }
         }
         // DDA MP v4.0a-2: a step pays the price the engine charges an NPC's
@@ -3613,10 +3747,34 @@ void host_pump_avatar_keys()
                 here.creature_on_trap( *npc_ptr );
                 here.creature_in_field( *npc_ptr );
                 npc_ptr->burn_move_stamina( mp_step_cost );
+                // DDA MP v4.0a-362: match avatar_action::swim(): entering
+                // water drenches the body, with the underwater variant when
+                // the swimmer is submerged.
+                {
+                    body_part_set mp_wet;
+                    if( npc_ptr->is_underwater() ) {
+                        mp_wet = npc_ptr->get_drenching_body_parts();
+                    } else {
+                        mp_wet = npc_ptr->get_drenching_body_parts( false, true, true );
+                    }
+                    npc_ptr->drench( 100, mp_wet, false );
+                }
                 g->on_move_effects( *npc_ptr );
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f,
+                                  "test swim move sid=%d from=%d,%d to=%d,%d cost=%d "
+                                  "swimming=%d underwater=%d oxygen=%d\n",
+                                  sk.sid, mp_from.x(), mp_from.y(), dst.x(), dst.y(),
+                                  mp_step_cost, npc_ptr->is_swimming ? 1 : 0,
+                                  npc_ptr->is_underwater() ? 1 : 0, npc_ptr->oxygen );
+                    std::fclose( f );
+                }
             } else {
                 npc_ptr->move_to( dst );
                 if( npc_ptr->pos_bub() != mp_from ) {
+                    // Any ordinary walk is a dry/boat move here; always
+                    // surface, matching game::walk_move().
+                    npc_ptr->set_underwater( false );
                     g->on_move_effects( *npc_ptr );
                 }
             }
@@ -3688,6 +3846,9 @@ void host_pump_avatar_keys()
     // on a client while more keys were queued made the host render its own
     // screen from the client's POV, so the host player could fall outside the
     // bubble and disappear for a frame.
+    if( mp_any_key ) {
+        mp_mark_host_view_dirty();
+    }
     g->mp_anchor_map_on( get_avatar() );
 }
 
@@ -5221,8 +5382,14 @@ static void mp_send_pickup_listing( int sid, npc &av,
             e.dx = p.x() - pos.x();
             e.dy = p.y() - pos.y();
             // The apply path runs the vanilla pickup, which prompts for
-            // unusual cases; offer items that need no prompt.
-            e.can_take = av.can_stash( it ) &&
+            // unusual cases; offer items that need no prompt. Check one
+            // charge, not the whole stack: partial pickup must remain
+            // possible even when the full stack is too heavy.
+            item stash_check = it;
+            if( stash_check.count_by_charges() ) {
+                stash_check.charges = 1;
+            }
+            e.can_take = av.can_stash( stash_check ) &&
                          !it.made_of_from_type( phase_id::LIQUID ) &&
                          !it.made_of_from_type( phase_id::GAS ) &&
                          !it.is_bucket_nonempty() &&
@@ -5399,7 +5566,18 @@ void host_pump_client_actions()
         static auto mp_step_last =
             std::chrono::steady_clock::now() - std::chrono::seconds( 10 );
         const auto mp_step_now = std::chrono::steady_clock::now();
-        if( mp_step_left > 0 &&
+        bool split_ready = true;
+        if( std::getenv( "DDA_MP_TEST_TELEPORT" ) != nullptr ||
+            std::getenv( "DDA_MP_TEST_SPLIT_TRACE" ) != nullptr ) {
+            split_ready = false;
+            for( int sid : netplay::host_session_ids() ) {
+                if( netplay::host_session_region_split( sid ) ) {
+                    split_ready = true;
+                    break;
+                }
+            }
+        }
+        if( mp_step_left > 0 && host_session_count() > 0 && split_ready &&
             mp_step_now - mp_step_last > std::chrono::seconds( 2 ) ) {
             mp_step_last = mp_step_now;
             --mp_step_left;
@@ -5428,12 +5606,14 @@ void host_pump_client_actions()
     // pump moved it onto a session avatar (a pending movement burst keeps its
     // own anchor because this flag stays clear).
     bool mp_anchored = false;
+    bool mp_any_action = false;
     for( int budget = 0; budget < 8; budget++ ) {
         int sid = 0;
         int action = 0;
         if( !netplay::host_pop_client_action( sid, action ) ) {
             break;
         }
+        mp_any_action = true;
         mp_prompt_scope mp_ps( sid );
         const auto sid_it = av_sid_to_npc.find( sid );
         if( sid_it == av_sid_to_npc.end() ) {
@@ -5643,6 +5823,11 @@ void host_pump_client_actions()
                                         : ( here.has_flag( ter_furn_flag::TFLAG_GOES_DOWN, pos ) ||
                                             here.has_flag( ter_furn_flag::TFLAG_RAMP_DOWN, pos ) );
                 if( !has_stairs ) {
+                    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                        std::fprintf( f, "test stairs blocked sid=%d dz=%d pos=%d,%d,%d\n",
+                                      sid, dz, pos.x(), pos.y(), pos.z() );
+                        std::fclose( f );
+                    }
                     netplay::host_send_event_to_sid(
                         sid, dz > 0 ? _( "You can't go up here!" )
                         : _( "You can't go down here!" ),
@@ -5650,6 +5835,11 @@ void host_pump_client_actions()
                     break;
                 }
                 if( av->is_mounted() ) {
+                    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                        std::fprintf( f, "test stairs blocked sid=%d dz=%d mounted=1\n",
+                                      sid, dz );
+                        std::fclose( f );
+                    }
                     netplay::host_send_event_to_sid(
                         sid, _( "You can't use stairs while mounted." ),
                         static_cast<int>( m_info ) );
@@ -5669,6 +5859,12 @@ void host_pump_client_actions()
                 here.creature_on_trap( *av );
                 here.creature_in_field( *av );
                 g->on_move_effects( *av );
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f, "test stairs moved sid=%d dz=%d from_z=%d to_z=%d ramp=%d\n",
+                                  sid, dz, pos.z(), av->pos_bub().z(),
+                                  here.has_flag( ter_furn_flag::TFLAG_RAMP_UP, pos ) ? 1 : 0 );
+                    std::fclose( f );
+                }
                 const int stair_cost = to_moves<int>( 1_seconds );
                 auto pool_it = av_move_pool.find( sid );
                 if( pool_it == av_move_pool.end() ) {
@@ -5964,7 +6160,21 @@ void host_pump_client_actions()
                 const tripoint_bub_ms pos = av->pos_bub();
                 std::vector<tripoint_bub_ms> tiles;
                 for( const tripoint_bub_ms &p : here.points_in_radius( pos, 1 ) ) {
-                    if( here.inbounds( p ) && !here.i_at( p ).empty() ) {
+                    if( !here.inbounds( p ) ) {
+                        continue;
+                    }
+                    bool has_items = !here.i_at( p ).empty();
+                    if( !has_items ) {
+                        // DDA MP v4.0a-362: a cargo-only vehicle tile is a
+                        // legitimate pickup source. Previously it was never
+                        // offered because only map items were checked.
+                        if( const optional_vpart_position vp = here.veh_at( p ) ) {
+                            if( const std::optional<vpart_reference> cargo = vp.cargo() ) {
+                                has_items = !cargo->items().empty();
+                            }
+                        }
+                    }
+                    if( has_items ) {
                         tiles.push_back( p );
                     }
                 }
@@ -6237,6 +6447,10 @@ void host_pump_client_actions()
                 if( craft_reservation::contains_reserved_or_live_craft( it ) ) {
                     return false;
                 }
+                const int avail = it.count_by_charges() ? it.charges : it.count();
+                const int take = it.count_by_charges()
+                                 ? std::clamp( count, 1, std::max( 1, avail ) )
+                                 : 1;
                 // DDA MP v4.0a-237: only a plain "take" has to fit the
                 // inventory. Wielding/wearing from the pickup menu goes
                 // straight from the map (like the host's pickup_selector),
@@ -6244,7 +6458,13 @@ void host_pump_client_actions()
                 // worn - the old stash check refused it with "You can't carry
                 // anything more.".
                 if( equip == 0 ) {
-                    if( !npc_ptr->can_stash( it ) ) {
+                    // DDA MP v4.0a-362: test the selected quantity, not the
+                    // whole stack (partial pickup of a heavy stack).
+                    item stash_check = it;
+                    if( stash_check.count_by_charges() ) {
+                        stash_check.charges = take;
+                    }
+                    if( !npc_ptr->can_stash( stash_check ) ) {
                         return false;
                     }
                 } else if( equip == 1 ) {
@@ -6262,10 +6482,6 @@ void host_pump_client_actions()
                         return false;
                     }
                 }
-                const int avail = it.count_by_charges() ? it.charges : it.count();
-                const int take = it.count_by_charges()
-                                 ? std::clamp( count, 1, std::max( 1, avail ) )
-                                 : 1;
                 what.emplace_back( std::move( loc ), take );
                 return true;
             };
@@ -6314,12 +6530,14 @@ void host_pump_client_actions()
         if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
             const item *mp_picked = what.empty() ? nullptr : what.front().first.get_item();
             std::fprintf( f,
-                          "pickup take sid=%d gen=%d nodes=%d uids=%d what=%d equip=%d uid=%lld dmg=%d\n",
+                          "pickup take sid=%d gen=%d nodes=%d uids=%d what=%d equip=%d "
+                          "uid=%lld dmg=%d take=%d\n",
                           psid, generation, static_cast<int>( nodes.size() ),
                           static_cast<int>( want_uids.size() ),
                           static_cast<int>( what.size() ), equip,
                           mp_picked ? static_cast<long long>( mp_picked->uid().get_value() ) : 0LL,
-                          mp_picked ? mp_picked->damage() : -1 );
+                          mp_picked ? mp_picked->damage() : -1,
+                          what.empty() ? 0 : what.front().second );
             std::fclose( f );
         }
         if( equip != 0 ) {
@@ -6367,6 +6585,9 @@ void host_pump_client_actions()
         // Picking items up takes a turn; count the session as acted.
         av_mark_acted( psid );
         av_send_status( psid );
+    }
+    if( mp_any_action ) {
+        mp_mark_host_view_dirty();
     }
     if( mp_anchored ) {
         g->mp_anchor_map_on( get_avatar() );
@@ -8623,6 +8844,44 @@ static void mp_test_spawn_car( npc &av, bool damaged = false )
                 std::fclose( f );
             }
         }
+        if( std::getenv( "DDA_MP_TEST_CARGO_PICKUP" ) != nullptr ) {
+            // DDA MP v4.0a-362: a charge stack in the trunk for the cargo
+            // pickup/quantity test. The listing is requested directly for the
+            // cargo tile, so no ground marker is needed.
+            int cargo_part = -1;
+            units::volume cargo_size = 0_ml;
+            for( const vpart_reference &vpr : veh->get_any_parts( VPFLAG_CARGO ) ) {
+                const vehicle_part &candidate = veh->part( vpr.part_index() );
+                if( cargo_part < 0 || candidate.info().size > cargo_size ) {
+                    cargo_part = static_cast<int>( vpr.part_index() );
+                    cargo_size = candidate.info().size;
+                }
+            }
+            int inserted = 0;
+            if( cargo_part >= 0 ) {
+                const char *count_env = std::getenv( "DDA_MP_TEST_CARGO_TOTAL" );
+                const int total = count_env != nullptr ?
+                                  std::max( 1, std::atoi( count_env ) ) : 5;
+                if( std::getenv( "DDA_MP_TEST_CARGO_HEAVY" ) != nullptr ) {
+                    // Force the full stack over the avatar's carry capacity so
+                    // the partial-pickup capacity check is actually tested.
+                    av.set_str_base( 1 );
+                }
+                item rocks( itype_id( "rock" ), calendar::turn, total );
+                if( veh->add_item( here, veh->part( cargo_part ), rocks ) ) {
+                    inserted = total;
+                    // Stand on the chosen cargo tile so the pickup list at the
+                    // avatar's vehicle sees the same part the test filled.
+                    av.setpos( here, veh->bub_part_pos( here, veh->part( cargo_part ) ),
+                               false );
+                }
+            }
+            if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                std::fprintf( f, "test cargo fixture part=%d inserted=%d\n",
+                              cargo_part, inserted );
+                std::fclose( f );
+            }
+        }
         std::string inv;
         int inv_count = 0;
         for( item *it : av.inv_dump() ) {
@@ -8866,6 +9125,26 @@ static void mp_clear_vehicle_follow_targets()
     mp_vehicle_follow_targets.clear();
 }
 
+void clear_vehicle_follow_targets_for( const character_id &id )
+{
+    for( auto it = mp_vehicle_follow_targets.begin();
+         it != mp_vehicle_follow_targets.end(); ) {
+        if( it->second != id ) {
+            ++it;
+            continue;
+        }
+        vehicle *veh = const_cast<vehicle *>( it->first );
+        if( veh != nullptr ) {
+            veh->is_following = false;
+            veh->is_patrolling = false;
+            veh->autopilot_on = false;
+            veh->is_autodriving = false;
+            veh->cruise_velocity = 0;
+        }
+        it = mp_vehicle_follow_targets.erase( it );
+    }
+}
+
 Character *vehicle_follow_target( const vehicle &veh )
 {
     const auto it = mp_vehicle_follow_targets.find( &veh );
@@ -8967,6 +9246,37 @@ static bool mp_cmd_vehicle_autopilot( const netplay::intent_request &in )
     }
     if( !netplay::host_avatar_keys_pending() ) {
         g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_autopilot_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    const int expected = in.args.empty() ? 1 : in.args[0];
+    map &here = get_map();
+    int follow = 0;
+    int target = -1;
+    int ok = 0;
+    if( const optional_vpart_position vp = here.veh_at( av->pos_bub() ) ) {
+        vehicle &veh = vp->vehicle();
+        follow = veh.is_following ? 1 : 0;
+        Character *who = netplay::vehicle_follow_target( veh );
+        target = who != nullptr ? who->getID().get_value() : -1;
+        ok = expected != 0
+             ? ( follow && who == av )
+             : ( !follow && who == nullptr );
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test autopilot verify sid=%d expected=%d follow=%d target=%d "
+                      "avatar=%d ok=%d\n",
+                      in.sid, expected, follow, target,
+                      av->getID().get_value(), ok );
+        std::fclose( f );
     }
     return true;
 }
@@ -10891,6 +11201,76 @@ static bool mp_cmd_vehicle_refuel( const netplay::intent_request &in )
     av_send_session_picture( in.sid, av->pos_bub(), av );
     if( !netplay::host_avatar_keys_pending() ) {
         g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_cargo_pickup_list( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    map &here = get_map();
+    const optional_vpart_position vp = here.veh_at( av->pos_bub() );
+    if( !vp ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "You are not in a vehicle." ), static_cast<int>( m_info ) );
+        return true;
+    }
+    const std::optional<vpart_reference> cargo = vp->cargo();
+    if( !cargo ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "The vehicle has no cargo space." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    vehicle &veh = cargo->vehicle();
+    const tripoint_bub_ms cargo_pos = veh.bub_part_pos( here, veh.part( cargo->part_index() ) );
+    mp_send_pickup_listing( in.sid, *av, { cargo_pos } );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test cargo pickup list sid=%d pos=%d,%d part=%d\n",
+                      in.sid, cargo_pos.x(), cargo_pos.y(),
+                      static_cast<int>( cargo->part_index() ) );
+        std::fclose( f );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_cargo_pickup_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    map &here = get_map();
+    const optional_vpart_position vp = here.veh_at( av->pos_bub() );
+    int left = 0;
+    int part = -1;
+    if( vp ) {
+        if( const std::optional<vpart_reference> cargo = vp->cargo() ) {
+            vehicle &veh = cargo->vehicle();
+            part = static_cast<int>( cargo->part_index() );
+            for( const item &it : veh.get_items( veh.part( part ) ) ) {
+                if( it.typeId() == itype_id( "rock" ) ) {
+                    left += it.count_by_charges() ? it.charges : it.count();
+                }
+            }
+        }
+    }
+    const int taken = av->charges_of( itype_id( "rock" ) );
+    const char *want_env = std::getenv( "DDA_MP_TEST_CARGO_TAKE" );
+    const int want = want_env != nullptr ? std::max( 1, std::atoi( want_env ) ) : 2;
+    const char *total_env = std::getenv( "DDA_MP_TEST_CARGO_TOTAL" );
+    const int total = total_env != nullptr ?
+                      std::max( 1, std::atoi( total_env ) ) : 5;
+    const int ok = taken == want && left == total - want ? 1 : 0;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test cargo pickup verify sid=%d part=%d taken=%d left=%d "
+                      "want=%d ok=%d\n",
+                      in.sid, part, taken, left, want, ok );
+        std::fclose( f );
     }
     return true;
 }
@@ -12842,6 +13222,132 @@ static bool mp_cmd_travel_start( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_travel_drive_setup( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    map &here = get_map();
+    if( !here.veh_at( av->pos_bub() ) ) {
+        if( std::getenv( "DDA_MP_TEST_SPAWN_CAR" ) != nullptr ) {
+            mp_test_spawn_car( *av );
+        }
+    }
+    const optional_vpart_position vp = here.veh_at( av->pos_bub() );
+    if( !vp ) {
+        netplay::host_send_event_to_sid(
+            in.sid, fork_text( "You are not in a vehicle." ), static_cast<int>( m_info ) );
+        return true;
+    }
+    vehicle &veh = vp->vehicle();
+    tripoint_bub_ms controls = veh.pos_bub( here );
+    for( int i = 0; i < veh.part_count(); ++i ) {
+        if( veh.part( i ).info().has_flag( "CONTROLS" ) ) {
+            controls = veh.bub_part_pos( here, veh.part( i ) );
+            break;
+        }
+    }
+    for( int i = 0; i < veh.part_count(); ++i ) {
+        vehicle_part &pt = veh.part( i );
+        if( pt.is_battery() ) {
+            pt.ammo_set( itype_id( "battery" ), 5000 );
+        } else if( pt.is_tank() && pt.get_base().empty() ) {
+            pt.ammo_set( itype_id( "gasoline" ), 200 );
+        }
+    }
+    if( av->in_vehicle && av->pos_bub() != controls ) {
+        here.unboard_vehicle( av->pos_bub(), false );
+    }
+    av->setpos( here, controls, false );
+    here.board_vehicle( controls, av );
+    av->controlling_vehicle = true;
+    veh.engine_on = true;
+
+    const tripoint_abs_omt start = av->pos_abs_omt();
+    // The test world starts mostly unexplored; reveal the local block so the
+    // same known-map rules the player UI uses can find a route.
+    overmap_buffer.reveal( start, 40 );
+    const bool can_float = veh.can_float( here );
+    const bool can_drive = veh.valid_wheel_config( here );
+    overmap_path_params params;
+    if( can_drive ) {
+        const float offroad_coeff = veh.k_traction(
+                                        here, veh.wheel_area() * veh.average_offroad_rating() );
+        params = overmap_path_params::for_land_vehicle(
+                     offroad_coeff, veh.get_points().size() <= 3, can_float );
+    } else if( can_float ) {
+        params = overmap_path_params::for_watercraft();
+    } else {
+        params = overmap_path_params::for_aircraft();
+    }
+    tripoint_abs_omt dest = start;
+    int path_len = 0;
+    for( int radius = 1; radius <= 40 && path_len == 0; ++radius ) {
+        static const point omt_offs[] = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 },
+            { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 }
+        };
+        for( const point &off : omt_offs ) {
+            const tripoint_abs_omt candidate( start.x() + off.x * radius,
+                                              start.y() + off.y * radius,
+                                              start.z() );
+            const std::vector<tripoint_abs_omt> path =
+                overmap_buffer.get_travel_path( start, candidate, params ).points;
+            if( !path.empty() ) {
+                dest = candidate;
+                path_len = static_cast<int>( path.size() );
+                break;
+            }
+        }
+    }
+    int started = 0;
+    if( path_len > 0 ) {
+        netplay::intent_request req;
+        req.sid = in.sid;
+        req.action = "travel_start";
+        req.args = { dest.x(), dest.y(), dest.z(), 1 };
+        started = mp_cmd_travel_start( req ) ? 1 : 0;
+    }
+    const std::string act = av->activity ? av->activity.id().str() : "-";
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test travel drive setup sid=%d driving=%d in_veh=%d ctrl=%d "
+                      "drive=%d float=%d dest=%d,%d path=%d activity=%s started=%d\n",
+                      in.sid, veh.engine_on ? 1 : 0, av->in_vehicle ? 1 : 0,
+                      av->controlling_vehicle ? 1 : 0, can_drive ? 1 : 0,
+                      can_float ? 1 : 0, dest.x(), dest.y(),
+                      path_len, act.c_str(), started );
+        std::fclose( f );
+    }
+    return true;
+}
+
+static bool mp_cmd_test_travel_drive_verify( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    const std::string act = av->activity ? av->activity.id().str() : "-";
+    const bool autodrive = act == "ACT_AUTODRIVE";
+    int canceled = 0;
+    if( autodrive ) {
+        av->cancel_activity();
+        canceled = 1;
+    }
+    const std::string after = av->activity ? av->activity.id().str() : "-";
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test travel drive verify sid=%d activity=%s autodrive=%d "
+                      "canceled=%d after=%s omt=%d,%d,%d\n",
+                      in.sid, act.c_str(), autodrive ? 1 : 0, canceled,
+                      after.c_str(), av->pos_abs_omt().x(), av->pos_abs_omt().y(),
+                      av->pos_abs_omt().z() );
+        std::fclose( f );
+    }
+    return true;
+}
+
 static bool mp_cmd_trade_list( const netplay::intent_request &in )
 {
     if( in.args.size() < 2 ) {
@@ -13059,6 +13565,11 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "mission_ui", mp_cmd_mission_ui );
         r.emplace( "test_mission_ui_spawn", mp_cmd_test_mission_ui_spawn );
         r.emplace( "vehicle_autopilot", mp_cmd_vehicle_autopilot );
+        r.emplace( "test_autopilot_verify", mp_cmd_test_autopilot_verify );
+        r.emplace( "test_cargo_pickup_list", mp_cmd_test_cargo_pickup_list );
+        r.emplace( "test_cargo_pickup_verify", mp_cmd_test_cargo_pickup_verify );
+        r.emplace( "test_travel_drive_setup", mp_cmd_test_travel_drive_setup );
+        r.emplace( "test_travel_drive_verify", mp_cmd_test_travel_drive_verify );
         r.emplace( "vehicle_menu_select", []( const netplay::intent_request &in ) {
             if( in.args.size() >= 2 ) {
                 mp_execute_vehicle_menu( in.sid, in.args[0], in.args[1] );
@@ -13155,7 +13666,11 @@ static bool mp_intent_needs_anchor( const std::string &action )
         "vehicle_relabel", "vehicle_remove", "vehicle_mend", "vehicle_siphon",
         "vehicle_faucet_fill", "vehicle_lockpick", "vehicle_unload",
         "vehicle_shape", "vehicle_crew", "vehicle_install", "vehicle_autopilot",
-        "vehicle_control", "travel_start", "pickup", "smash", "fire",
+        "vehicle_control", "vehicle_menu_here", "vehicle_parts",
+        "vehicle_repair", "vehicle_refuel", "vehicle_use_tool",
+        "vehicle_smart_engine", "vehicle_turret_reload", "vehicle_turret_fire",
+        "vehicle_activate_eoc", "vehicle_engine_menu", "vehicle_engine_toggle",
+        "travel_start", "pickup", "smash", "fire",
         "autoattack", "butcher", "craft", "craft.all", "recraft", "grab"
     };
     return spatial.find( action ) != spatial.end();
@@ -13165,11 +13680,13 @@ void host_pump_intents()
 {
     host_region_sync();
     netplay::intent_request in;
+    bool mp_any_intent = false;
     static std::unordered_map<int, uint32_t> mp_last_command_id;
     for( int budget = 0; budget < 8; budget++ ) {
         if( !netplay::host_pop_intent( in ) ) {
             break;
         }
+        mp_any_intent = true;
         // DDA MP v4.0a-290: drop exact duplicate resends from the same session.
         if( in.command_id != 0 ) {
             uint32_t &last = mp_last_command_id[in.sid];
@@ -13196,6 +13713,10 @@ void host_pump_intents()
                                   in.anchor_y, in.anchor_z );
                     std::fclose( f );
                 }
+                // DDA MP v4.0a-362: a rejected stale order still ends this
+                // session's turn. Otherwise the strict round gate waits for
+                // an order that will never arrive and freezes the world.
+                av_mark_acted( in.sid );
                 continue;
             }
         }
@@ -13220,6 +13741,9 @@ void host_pump_intents()
             in.sid, string_format( _( "The action \"%s\" is not available to netplay clients yet." ),
                                    in.action ),
             static_cast<int>( m_info ) );
+    }
+    if( mp_any_intent ) {
+        mp_mark_host_view_dirty();
     }
     // DDA MP v4.0a-357 test: save outside every region scope so the save fold
     // owns the whole region lifetime.
@@ -13267,6 +13791,7 @@ void host_notify_avatar_death( int npc_id )
         }
         av_death_notified[sid] = true;
         clear_session_missions_for( npc_id );
+        clear_vehicle_follow_targets_for( character_id( npc_id ) );
         netplay::host_send_event_to_sid(
             sid, netplay::fork_text( "You have died." ),
             netplay::EVENT_DEATH );
