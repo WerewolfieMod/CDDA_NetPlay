@@ -7398,19 +7398,16 @@ static void mp_start_examine_prompt( bool with_pickup )
     mp_force_terrain_redraw();
 }
 
-/* DDA MP v4.0a-115/160: the sidebar itself, drawn by the game's own panel
- * code for the client's character mirror. The loop below mirrors
- * game::draw_panels(): spacer rows, disabled panels take no space, and a
- * panel whose draw returns a negative line count reclaims those rows (the
- * client used to keep the reserved height and left blank gaps). */
-static int mp_native_sidebar_used_rows = 0;
-
+/* DDA MP v4.0a-115/160: the width of the native sidebar column. Every
+ * renderable panel counts, including the widget-less message log and the
+ * pixel minimap: both use the layout width and must keep the streamed map
+ * from sliding under the sidebar. */
 static int mp_native_sidebar_width()
 {
     panel_manager &mgr = panel_manager::get_manager();
     int width = 0;
     for( const window_panel &p : mgr.get_current_layout().panels() ) {
-        if( !p.render() || p.get_height() == -2 || p.get_widget().is_null() ) {
+        if( !p.render() ) {
             continue;
         }
         width = std::max( width, p.get_width() );
@@ -7451,13 +7448,21 @@ static void mp_native_compute_canvas( int snap_w, int snap_h, int tw, int th,
     mp_canvas_th = static_cast<float>( th );
 }
 
-static void mp_draw_native_sidebar()
+/* DDA MP v4.0a-365: the native sidebar (panels, message log and pixel
+ * minimap) is on by default; DDA_MP_NATIVE_SIDEBAR=0 keeps the old
+ * ImGui/streamed-sheet renderer as a fallback. */
+static bool mp_native_sidebar_enabled()
 {
     static const bool enabled = []() {
         const char *v = std::getenv( "DDA_MP_NATIVE_SIDEBAR" );
         return v == nullptr || v[0] == '\0' || std::string( v ) != "0";
     }();
-    if( !enabled ) {
+    return enabled;
+}
+
+static void mp_draw_native_sidebar()
+{
+    if( !mp_native_sidebar_enabled() ) {
         return;
     }
     // Panels evaluate math conditions against the global avatar; draw them
@@ -7466,48 +7471,31 @@ static void mp_draw_native_sidebar()
     if( !mp_native_avatar_ready ) {
         return;
     }
-    // The avatar mirror is applied to g->u, so the panels read the same
-    // character the widgets' global math conditions see.
-    avatar &you = get_avatar();
-    const bool right = get_option<std::string>( "SIDEBAR_POSITION" ) == "right";
-    const int spacer = get_option<bool>( "SIDEBAR_SPACERS" ) ? 1 : 0;
-    int y = 0;
-    for( const window_panel &panel : panel_manager::get_manager().get_current_layout().panels() ) {
-        if( !panel.render() ) {
-            continue;
+    // DDA MP v4.0a-365: the whole sidebar is now drawn by the game's own
+    // panel loop, including the message log and the pixel minimap. The log
+    // reads the client's Messages list (fed by mp_log_add from EVENT_TEXT),
+    // and the pixel minimap reads the streamed minimap block inside
+    // pixel_minimap::build_batches. Nothing in the sidebar is painted by the
+    // client's ImGui layer any more.
+    static bool mp_native_panels_logged = false;
+    if( !mp_native_panels_logged && netplay::mp_diag_enabled() ) {
+        mp_native_panels_logged = true;
+        std::string panels;
+        for( const window_panel &panel :
+             panel_manager::get_manager().get_current_layout().panels() ) {
+            panels += string_format( "%s%s(w=%d,h=%d) ", panel.get_id(),
+                                     panel.toggle ? "" : "[off]",
+                                     panel.get_width(), panel.get_height() );
         }
-        // Widget-less panels are the message log and the native minimap; the
-        // client paints its own log/minimap in the space that follows.
-        if( panel.get_widget().is_null() ) {
-            continue;
-        }
-        int h = std::min( panel.get_height(), TERMY - y );
-        // Height -2 is the message log: the client paints its own log/minimap
-        // in the space that follows the panels.
-        if( h == -2 ) {
-            continue;
-        }
-        h += spacer;
-        if( !panel.toggle || h <= 0 ) {
-            continue;
-        }
-        const int w = panel.get_width();
-        if( w <= 0 || w > TERMX ) {
-            continue;
-        }
-        catacurses::window win = catacurses::newwin( h, w,
-                                 point( right ? TERMX - w : 0, y ) );
-        werase( win );
-        h += panel.draw( { you, win, panel.get_widget() } );
-        wnoutrefresh( win );
-        y += h;
+        mp_inv_log( string_format( "panels native: messages=%d %s",
+                                   static_cast<int>( Messages::size() ), panels ) );
     }
-    mp_native_sidebar_used_rows = y;
+    g->draw_panels( true );
 }
 
-/* Black column behind the native panels. It is painted before the UI redraw,
- * not with the panels at the end of the frame: the pixel layer (message log,
- * minimap) is rendered during the redraw and must stay above it. */
+/* Black column behind the native panels. It is painted before the UI redraw;
+ * g->draw_panels() queues the panel windows (including the native message log
+ * and pixel minimap) afterwards, so they always cover this background. */
 static void mp_draw_native_sidebar_bg()
 {
     if( !mp_native_render_enabled() || !mp_native_avatar_ready ) {
@@ -7978,13 +7966,23 @@ void run_view_loop()
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         const float fs = ImGui::GetFontSize();
         const float pad = fs * 0.6f;
+        // DDA MP v4.0a-365: with the native sidebar the log and pixel minimap
+        // are painted by g->draw_panels() from packet-backed engine state.
+        // Keep this pixel layer only as the replay/fallback renderer.
+        if( mp_native_render_enabled() && mp_native_sidebar_enabled() &&
+            mp_native_avatar_ready ) {
+            return;
+        }
         // (throw reticle is drawn by the tileset pass, see line_trail/cursor)
         // DDA MP v4.0a-14: inventory panel (read-only, toggled with 'i').
         {
-            const bool mp_panels_native = mp_native_render_enabled();
-            const int mp_sb_cells = mp_panels_native
-                                    ? mp_native_sidebar_width()
-                                    : ( mp_side.width > 0 ? mp_side.width : 0 );
+            // Reaching this point means the native sidebar is disabled or the
+            // avatar mirror is not ready yet, so draw the streamed fallback.
+            // The host no longer sends the optional SIDEBAR cell sheet, so
+            // fall back to the layout width and still paint the client log and
+            // minimap in the reserved column.
+            const int mp_sb_cells = mp_side.width > 0 ? mp_side.width :
+                                    mp_native_sidebar_width();
             if( mp_sb_cells <= 0 ) {
                 return;
             }
@@ -8000,9 +7998,7 @@ void run_view_loop()
             // client-only log and minimap stay in the pixel layer, below the
             // rows the panels occupy.
             int draw_y = 0;
-            if( mp_panels_native ) {
-                draw_y = mp_native_sidebar_used_rows;
-            } else {
+            {
             dl->AddRectFilled( ImVec2( x0 - cw, 0.0f ), io.DisplaySize, IM_COL32( 0, 0, 0, 210 ) );
             // Real used height: the frame is TERMY rows tall, most of them empty.
             int used_rows = 0;
@@ -8062,12 +8058,9 @@ void run_view_loop()
                 ++draw_y;
             }
             }
-            // DDA MP v4.0a-11: the client's own message log, under the panels.
-            // Native panels live on the curses grid (TERMY rows over the whole
-            // window), so convert their row count to pixels with the grid's
-            // own row height instead of the ImGui line height.
-            const float mp_row_h = io.DisplaySize.y / static_cast<float>( std::max( 1, TERMY ) );
-            float ly = mp_panels_native ? draw_y * mp_row_h : draw_y * ch;
+            // DDA MP v4.0a-11: the fallback message log, under the streamed
+            // panel sheet. The native path above uses g->draw_panels().
+            float ly = draw_y * ch;
             // DDA MP v4.0a-13: creatures this character can see (own list).
             // DDA MP v4.0a-77: the host's compass legend is now computed from
             // this character, so the sidebar already carries the list. The old
@@ -9735,6 +9728,33 @@ void run_view_loop()
             // not a reliable present trigger, so the first frame would sit
             // in the buffer until the first keypress without this.
             refresh_display();
+
+#if defined(TILES)
+            // DDA MP v4.0a-365 test hook: one client screenshot after the
+            // native sidebar has had time to paint, for the visual check.
+            if( const char *mp_shot = std::getenv( "DDA_MP_TEST_SCREENSHOT" );
+                mp_shot != nullptr && mp_shot[0] != '\0' ) {
+                static bool mp_shot_done = false;
+                static auto mp_shot_t0 = std::chrono::steady_clock::now();
+                if( !mp_shot_done && mp_have_picture &&
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::steady_clock::now() - mp_shot_t0 ).count() >= 4 ) {
+                    mp_shot_done = true;
+                    const bool mp_shot_ok = save_screenshot( mp_shot );
+                    // IMG_SavePNG can report a non-zero status after writing a
+                    // valid file, so also accept a non-empty output file.
+                    bool mp_shot_written = false;
+                    if( std::FILE *mp_shot_file = std::fopen( mp_shot, "rb" ) ) {
+                        std::fseek( mp_shot_file, 0, SEEK_END );
+                        mp_shot_written = std::ftell( mp_shot_file ) > 0;
+                        std::fclose( mp_shot_file );
+                    }
+                    mp_inv_log( std::string( mp_shot_ok || mp_shot_written ?
+                                             "test: screenshot " :
+                                             "test: screenshot failed " ) + mp_shot );
+                }
+            }
+#endif
 
             // DDA MP v3.9 probe: first iterations with ticks/snap facts, so a
             // "menu until first input" phase can be pinned to a present-gate

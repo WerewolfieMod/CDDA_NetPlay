@@ -199,15 +199,15 @@ B — это не «ещё несколько intent'ов», а архитект
 
 | ID | Задача | Файлы/области | Зависимости | Acceptance | Статус |
 |---|---|---|---|---|---|
-| P4-1 | Native sidebar из полного зеркала; решить судьбу `SIDEBAR` (удалить/fallback) | `netplay_ui`, `panels` | P2-1/P2-2 | панели как SP, значения полные | PARTIAL (рисуется; есть наложения) |
-| P4-2 | Единый native message log (host events + local), без дублей/потерь | client log | P2 | лог как SP, scroll/aging | PARTIAL |
-| P4-3 | Native minimap/overmap panel | client | P2-7 | позиция/размер/zoom как SP | PARTIAL |
+| P4-1 | Native sidebar из полного зеркала; `SIDEBAR` оставлен только fallback (`DDA_MP_NATIVE_SIDEBAR=0`) | `netplay_ui`, `panels` | P2-1/P2-2 | панели, лог и миникарта как SP, значения полные | DONE (`game::draw_panels()`; fallback сохранён) |
+| P4-2 | Единый native message log (host events + local), без дублей/потерь | client log | P2 | лог как SP, scroll/aging | DONE (EVENT_TEXT -> `Messages` -> `draw_messages`; ImGui-лог только fallback) |
+| P4-3 | Native minimap/overmap panel | client | P2-7 | позиция/размер/zoom как SP | DONE (native `draw_mminimap`; `pixel_minimap` читает streamed block) |
 | P4-4 | Native aim/look panels | client | P2 | без host `AIM_PANEL` или fallback | PARTIAL |
 | P4-5 | Tileset/data manifest + mod id resolution/fallback | handshake | P6 | одинаковые id/спрайты | PARTIAL (data hash, mod versions, tileset id в WELCOME и `manifest_check`; content hash tileset — TODO) |
 | P4-6 | Light/weather/visibility sync для native renderer | client | P2-6 | нет расхождений света | PARTIAL (чёрный кадр устранён; остались артефакты панелей) |
 | P4-7 | Политика UI style/font/language/theme (клиентские настройки) | docs/options | — | нет mixed-language/чужих шрифтов | PARTIAL (клиентское меню Options/Colors/Keybindings работает локально; синхронизация стиля/шрифтов host↔client не форсируется) |
 | P4-8 | Camera/layout/framing под native UI | `netplay_ui` | P2/P3 | соответствует SP | PARTIAL |
-| P4-9 | Screenshot/golden image harness | tests | P0-4 | матрица скриншотов | TODO |
+| P4-9 | Screenshot/golden image harness | tests | P0-4 | матрица скриншотов | PARTIAL (`DDA_MP_TEST_SCREENSHOT` сохраняет кадр клиента; golden-сравнение — TODO) |
 
 ### P5. Remote UI fallback
 
@@ -483,7 +483,7 @@ JSON/mapgen:
 | P1 command bus | TODO | текущие intents — legacy |
 | P2 world mirror | PARTIAL | character strong; map/vehicles weak |
 | P3 native UI | PARTIAL/GOOD | inventory/@/craft/pickup/vehicle native; остальное uilist/disabled |
-| P4 render data | PARTIAL | native map/panels; sidebar/log/minimap/overmap incomplete |
+| P4 render data | GOOD | native map/panels/sidebar/log/minimap из packet-backed состояния; overmap widgets частично |
 | P5 remote UI | PARTIAL | prompt bridge — primitive fallback |
 | P6 mods/version | TODO | нет manifest/handshake |
 | P7 robustness | PARTIAL | scoping/generation есть; validation gaps |
@@ -574,6 +574,7 @@ JSON/mapgen:
 | 2026-12-01 | ddamp-v4.0a-362 | P1/P8-2: audit fixes + targeted pair tests. Host view invalidated after remote keys/actions/intents (host sees client-spawned vehicles without taking a turn). New avatars clamp `last_updated` and session `on_load` skips offline needs; oxygen starts full. Cargo-only tiles reachable from normal pickup; partial pickup checks the selected quantity. Underwater clears on surfacing and swim drenches; run mode resets for NPC avatars. Follow/autopilot cleaned on disconnect/death/vehicle detach. LOS fallback honours invisibility/underwater. Stale intents mark the session acted; spatial anchor list completed. `autodrive` finish null-check. | build K552; pair tests PASS: swim, stairs, ramp, mount_swim, mount_stairs, stale_anchor, autopilot_follow, cargo partial (30 rocks, take 2 / left 28), travel ACT_AUTODRIVE, split filter tick_overlap=0, char_parity; host car visible without host step |
 | 2026-12-01 | ddamp-v4.0a-363 | P1/P8-2: overlapping split regions + full walk_move path. Every loaded submap is assigned to the host or exactly one region (nearest center, lowest id on ties) before ticks, so two regions can overlap without fields/items/vehicles ticking twice. Session direction keys now go through `avatar_action::move()` and the Character overload of `game::walk_move()`/`place_player()`: full movement cost, doors, vehicles, traps, fields, drenching, dangerous-tile prompts, mount/water checks. Fixed recursive `npc::attitude_to()` between two session avatars (host stack overflow on second client). Two-client smoke: region 1 owned=6, region 2 owned=71, both `tick_overlap=0`. | build K562; body movement `srv walk` steps PASS; stairs/mount_swim/char_parity PASS; two clients create two regions with overlap ownership PASS |
 | 2026-12-01 | ddamp-v4.0a-364 | P1/P8-2: remote vehicle dragging + NPC phasing. `grabbed_veh_move`/stairs now take a Character, so session avatars can push/pull vehicles with the same strength/angle/wheels rules; `phasing_move`/`phasing_move_enchant` now take a Character, so NPC avatars can use Probability Travel and PHASE_DISTANCE through walls. Test hooks: `DDA_MP_TEST_VEHICLE_DRAG`, `DDA_MP_TEST_PLAYER_PATH=phase`, `DDA_MP_TEST_PROMPT_YN`. | build K573; vehicle drag: bicycle moved 1876,798 -> 1875,798, avatar/move log ok; phase: avatar moved 60,67 -> 62,67 through wall with active bionic; char_parity PASS |
+| 2026-12-02 | ddamp-v4.0a-365 | P4: fully native client sidebar. `mp_draw_native_sidebar()` now delegates to `game::draw_panels( true )`, so widget panels, the message log and the pixel minimap are all drawn by the engine. The log uses the client's `Messages` history (fed by `mp_log_add()` from EVENT_TEXT and local events); the minimap uses the packet-backed branch already present in `pixel_minimap::build_batches`. The ImGui sidebar sheet/log/minimap remains only for `DDA_MP_NATIVE_SIDEBAR=0` and the pre-mirror fallback. Added `DDA_MP_TEST_SCREENSHOT`. | build K578; native screenshot shows widgets + native log (`Data manifest OK.`, grab message) + 121x121 streamed minimap; fallback screenshot with `DDA_MP_NATIVE_SIDEBAR=0` keeps log/minimap; no client errors |
 | 2026-11-29 | ddamp-v4.0a-355 | P7-4/P8-1: reconnect/multi-client harness + тест-фиксы. Host логирует `avatar resume nick=... id=...`; клиентский test-action `multiclient` трижды шлёт verify; `reconnect`-раннер убивает клиента и поднимает нового с тем же ником; item_menu получил `DDA_MP_TEST_ITEM_MENU_ACTION=f`; npc/dialogue/computer используют явный `examine_at 1,1`; восстановлены env `UTILITY/SPAWN_CAR/PROMPT_UILIST_RET/VEHICLE_MENU/TURRET` для фикстур | сборка K499; item_menu PASS `ok=1`; npc PASS `swapped=1`; computer PASS (`computer select=0 action=25 options=1`, one-shot); dialogue PASS (`dialogue prompt n=1 responses=8`); workbench PASS (`workbench menu row 0..3`); turret reload PASS (`ok=1`, `mag=1 ammo=10`); reconnect PASS (`avatar create nick=player` → kill A → `avatar resume nick=player id=5 sid=2`, B mirror/panels applied); multi-client PASS (5× `ok=1 sessions=2 avatars=2 alive=2`, sid=1 player_a и sid=2 player_b) |
 
 ### 9.3. Что протестировано
@@ -663,6 +664,7 @@ JSON/mapgen:
 | 2026-12-01 | P8-2 | Host + client audit fixes | host sees remote car without host turn; avatar needs 0 on join; cargo take 2/left 28; travel ACT_AUTODRIVE; split tick_overlap=0; autopilot target ok | PASS |
 | 2026-12-01 | P8-2 | Overlapping regions + walk_move | two clients -> regions 1/2 owned 6/71, tick_overlap=0; body/stairs/mount/swim/char_parity PASS | PASS |
 | 2026-12-01 | P8-2 | Remote vehicle dragging + NPC phasing | vehicle drag moved bicycle 1 tile; phase moved avatar through wall; char_parity PASS | PASS |
+| 2026-12-02 | P4 | Fully native client sidebar | native `game::draw_panels`: widget panels + `Messages` log + packet minimap; `panels native:` lists Log/Map; `minimap panel: streamed block 121x121`; screenshot saved; fallback `DDA_MP_NATIVE_SIDEBAR=0` keeps log/minimap | PASS |
 
 ### 9.4. Следующие задачи
 
