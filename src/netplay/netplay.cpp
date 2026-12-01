@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-366";
+static constexpr const char *NETPLAY_VERSION = "4.0a-367";
 
 std::string data_manifest_hash()
 {

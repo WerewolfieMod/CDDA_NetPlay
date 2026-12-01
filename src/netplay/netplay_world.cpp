@@ -12349,6 +12349,39 @@ static bool mp_cmd_test_multi_field( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_frame_invalidate( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-367: put a ground item and a field on the avatar's tile,
+    // then send a frame. The client shifts the interest frame away and must
+    // drop the transient layers (SP map memory never stores items/fields).
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    const tripoint_bub_ms p = av->pos_bub();
+    here.i_clear( p );
+    here.field_at( p ).clear();
+    here.add_item_or_charges( p, item( itype_id( "rock" ), calendar::turn ), false );
+    here.add_field( p, fd_blood, 1 );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test frame invalidate setup sid=%d pos=%d,%d items=%d fields=%u\n",
+                      in.sid, p.x(), p.y(),
+                      static_cast<int>( here.i_at( p ).size() ),
+                      static_cast<unsigned>( here.field_at( p ).field_count() ) );
+        std::fclose( f );
+    }
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -13532,6 +13565,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_body_setup", mp_cmd_test_body_setup );
         r.emplace( "test_body_verify", mp_cmd_test_body_verify );
         r.emplace( "test_multi_field", mp_cmd_test_multi_field );
+        r.emplace( "test_frame_invalidate", mp_cmd_test_frame_invalidate );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {

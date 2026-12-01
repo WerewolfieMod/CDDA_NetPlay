@@ -6691,6 +6691,20 @@ static void mp_native_apply_vehicle_json( const snapshot &snap )
     }
 }
 
+/* DDA MP v4.0a-367: the last interest frame streamed into the mirror map.
+ * Items, fields, traps and graffiti are live-only: once a cell leaves the
+ * frame, the client must forget them. SP map memory stores only terrain,
+ * decoration and symbol, never the transient layers. */
+struct mp_stream_frame_rect {
+    bool valid = false;
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    int w = 0;
+    int h = 0;
+};
+static mp_stream_frame_rect mp_stream_frame;
+
 static void mp_native_apply_snapshot( const snapshot &snap )
 {
     const tripoint_abs_ms center_abs( snap.origin_x, snap.origin_y, snap.origin_z );
@@ -6771,6 +6785,41 @@ static void mp_native_apply_snapshot( const snapshot &snap )
     if( !here.inbounds( center ) ) {
         return;
     }
+    const int mp_frame_x = center_abs.x() - snap.width / 2;
+    const int mp_frame_y = center_abs.y() - snap.height / 2;
+    // DDA MP v4.0a-367: cells that left the interest frame must not keep
+    // their old ground items, fields, traps or graffiti. Terrain/furniture
+    // stay in the mirror and in map memory; the transient layers are
+    // live-only, exactly like single player.
+    if( mp_stream_frame.valid ) {
+        for( int oy = 0; oy < mp_stream_frame.h; ++oy ) {
+            for( int ox = 0; ox < mp_stream_frame.w; ++ox ) {
+                const int ax = mp_stream_frame.x + ox;
+                const int ay = mp_stream_frame.y + oy;
+                const bool still_in_frame = mp_stream_frame.z == center_abs.z() &&
+                                            ax >= mp_frame_x &&
+                                            ax < mp_frame_x + snap.width &&
+                                            ay >= mp_frame_y &&
+                                            ay < mp_frame_y + snap.height;
+                if( still_in_frame ) {
+                    continue;
+                }
+                const tripoint_bub_ms p =
+                    here.get_bub( tripoint_abs_ms( ax, ay, mp_stream_frame.z ) );
+                if( !here.inbounds( p ) ) {
+                    continue;
+                }
+                here.i_clear( p );
+                here.field_at( p ).clear();
+                if( !here.tr_at( p ).is_null() ) {
+                    here.remove_trap( p );
+                }
+                if( here.has_graffiti_at( p ) ) {
+                    here.delete_graffiti( p );
+                }
+            }
+        }
+    }
     if( snap.has_time ) {
         calendar::turn = time_point::from_turn( snap.turn );
         if( !snap.weather.empty() ) {
@@ -6848,6 +6897,10 @@ static void mp_native_apply_snapshot( const snapshot &snap )
             }
             if( !t.trap.empty() && trap_str_id( t.trap ).is_valid() ) {
                 here.trap_set( p, trap_id( t.trap ) );
+            } else if( !here.tr_at( p ).is_null() ) {
+                // The host streams a trap only while its viewer can see it.
+                // Do not keep a live trap on a cell that no longer reports one.
+                here.remove_trap( p );
             }
             // DDA MP v4.0a-114/366: mirror every field on the cell, so the
             // native renderer and field_at()/field_count() see fire + smoke,
@@ -7113,6 +7166,12 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                                    here.furn( center ).id().str().c_str(),
                                    static_cast<int>( here.i_at( center ).size() ) ) );
     }
+    mp_stream_frame.valid = true;
+    mp_stream_frame.x = mp_frame_x;
+    mp_stream_frame.y = mp_frame_y;
+    mp_stream_frame.z = center_abs.z();
+    mp_stream_frame.w = snap.width;
+    mp_stream_frame.h = snap.height;
 }
 /// Draw the frame with the game's own renderer. False = caller falls back to
 /// the replay backend for this frame.
@@ -11496,6 +11555,49 @@ void run_view_loop()
                                                 "smoke=%d ok=%d", fields, blood, smoke,
                                                 ok ? 1 : 0 ) );
                                 ++mp_mf_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "frame_invalidate" ) {
+                        // DDA MP v4.0a-367: the host puts a rock + blood on the
+                        // avatar tile; after shifting the interest frame east
+                        // the client must not keep either of them.
+                        static int mp_fi_phase = 0;
+                        static auto mp_fi_t0 = std::chrono::steady_clock::now();
+                        if( mp_fi_phase == 0 ) {
+                            mp_fi_t0 = std::chrono::steady_clock::now();
+                            netplay::client_request_snapshot( 0, 0, 0 );
+                            netplay::client_send_intent( "test_frame_invalidate", 0, {} );
+                            mp_inv_log( "test: frame invalidate setup" );
+                            ++mp_fi_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_fi_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_fi_t0 ).count();
+                            if( mp_fi_phase == 1 && mp_fi_ms > 2500 ) {
+                                const tripoint_bub_ms p = get_avatar().pos_bub();
+                                const int items = static_cast<int>( get_map().i_at( p ).size() );
+                                const unsigned fields = get_map().field_at( p ).field_count();
+                                mp_inv_log( string_format(
+                                                "test frame invalidate before items=%d fields=%u",
+                                                items, fields ) );
+                                netplay::client_request_snapshot( 30, 0, 0 );
+                                mp_inv_log( "test: frame invalidate shift" );
+                                ++mp_fi_phase;
+                                sent = false;
+                            } else if( mp_fi_phase == 2 && mp_fi_ms > 5500 ) {
+                                const tripoint_bub_ms p = get_avatar().pos_bub();
+                                const int items = static_cast<int>( get_map().i_at( p ).size() );
+                                const unsigned fields = get_map().field_at( p ).field_count();
+                                const bool ok = items == 0 && fields == 0;
+                                mp_inv_log( string_format(
+                                                "test frame invalidate after items=%d fields=%u ok=%d",
+                                                items, fields, ok ? 1 : 0 ) );
+                                netplay::client_request_snapshot( 0, 0, 0 );
+                                ++mp_fi_phase;
                                 sent = true;
                             } else {
                                 sent = false;
