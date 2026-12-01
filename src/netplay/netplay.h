@@ -511,6 +511,18 @@ struct snapshot {
         std::vector<item_desc> items;
     };
     std::vector<item_tile> item_tiles;
+    /// DDA MP v4.0a-366: every field on the cell, not just the one the host
+    /// renderer displays. A tile can hold fire + smoke, blood + smoke, etc.;
+    /// the client mirror must keep all of them for native UI and field checks.
+    struct field_desc {
+        std::string type;
+        uint8_t intensity = 1;
+    };
+    struct field_tile {
+        int index = 0;       // cell index in the frame: y * width + x
+        std::vector<field_desc> fields;
+    };
+    std::vector<field_tile> field_tiles;
     /// DDA MP v4.0a-248: vehicle parts in the avatar's visible range, not just
     /// inside the streamed frame. The mirror map has no vehicle objects, so the
     /// client draws these through the tileset's vpart override.

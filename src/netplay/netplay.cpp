@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-365";
+static constexpr const char *NETPLAY_VERSION = "4.0a-366";
 
 std::string data_manifest_hash()
 {
@@ -2022,6 +2022,21 @@ static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
             p.push_back( static_cast<char>( vp.sub ) );
             p.push_back( static_cast<char>( vp.rot ) );
             p.push_back( static_cast<char>( vp.memory ? 1 : 0 ) );
+        }
+    }
+    // DDA MP v4.0a-366: full field list per visible cell (magic "MPFL").
+    // The legacy tile_cell still carries the displayed field for old readers;
+    // this section preserves the other fields (fire + smoke, etc.).
+    if( !snap.field_tiles.empty() ) {
+        put_u32( p, 0x4C46504Du ); // "MPFL"
+        put_u16( p, static_cast<uint16_t>( std::min<size_t>( snap.field_tiles.size(), 65535 ) ) );
+        for( const snapshot::field_tile &ft : snap.field_tiles ) {
+            put_u32( p, static_cast<uint32_t>( ft.index ) );
+            p.push_back( static_cast<char>( std::min<size_t>( ft.fields.size(), 255 ) ) );
+            for( const snapshot::field_desc &fd : ft.fields ) {
+                put_str8( p, fd.type );
+                p.push_back( static_cast<char>( fd.intensity ) );
+            }
         }
     }
     // Optional tileset replay payload. Append only when it matches 1:1 with
@@ -4146,6 +4161,31 @@ static void client_run( socket_t sock )
                     }
                     if( vr.ok ) {
                         r.off = vr.off;
+                    }
+                }
+                // DDA MP v4.0a-366: full field list per cell, magic "MPFL".
+                if( r.ok && r.off + 6 <= body.size() &&
+                    body[r.off + 0] == 'M' && body[r.off + 1] == 'P' &&
+                    body[r.off + 2] == 'F' && body[r.off + 3] == 'L' ) {
+                    reader fr;
+                    fr.data = body.data();
+                    fr.size = body.size();
+                    fr.off = r.off + 4;
+                    const uint16_t mp_nft = fr.get_u16();
+                    for( uint16_t i = 0; i < mp_nft && fr.ok; i++ ) {
+                        snapshot::field_tile ft;
+                        ft.index = static_cast<int>( fr.get_u32() );
+                        const uint8_t cnt = fr.get_u8();
+                        for( uint8_t k = 0; k < cnt && fr.ok; k++ ) {
+                            snapshot::field_desc fd;
+                            fd.type = fr.get_str8();
+                            fd.intensity = fr.get_u8();
+                            ft.fields.push_back( std::move( fd ) );
+                        }
+                        snap.field_tiles.push_back( std::move( ft ) );
+                    }
+                    if( fr.ok ) {
+                        r.off = fr.off;
                     }
                 }
                 if( r.ok ) {

@@ -6794,6 +6794,11 @@ static void mp_native_apply_snapshot( const snapshot &snap )
     for( const snapshot::item_tile &it : snap.item_tiles ) {
         mp_items_by_tile[it.index] = &it;
     }
+    // DDA MP v4.0a-366: full field lists, keyed like the item descriptors.
+    std::map<int, const snapshot::field_tile *> mp_fields_by_tile;
+    for( const snapshot::field_tile &ft : snap.field_tiles ) {
+        mp_fields_by_tile[ft.index] = &ft;
+    }
     const std::vector<mp_cached_vpart> mp_vparts_prev = mp_vparts_cache;
     const bool mp_vparts_prev_same_view = mp_vparts_have_origin && snap.has_origin &&
                                           mp_vparts_ox == snap.origin_x &&
@@ -6844,13 +6849,23 @@ static void mp_native_apply_snapshot( const snapshot &snap )
             if( !t.trap.empty() && trap_str_id( t.trap ).is_valid() ) {
                 here.trap_set( p, trap_id( t.trap ) );
             }
-            // DDA MP v4.0a-114: mirror the raw field, so the native renderer
-            // draws fire/smoke/blood the same way the host does.
+            // DDA MP v4.0a-114/366: mirror every field on the cell, so the
+            // native renderer and field_at()/field_count() see fire + smoke,
+            // blood + smoke, etc. exactly like the host. Older hosts without
+            // the MPFL section still fall back to the displayed field.
             field &fld = here.field_at( p );
             if( fld.field_count() > 0 ) {
                 fld.clear();
             }
-            if( !t.field.empty() ) {
+            const auto mp_fields_it = mp_fields_by_tile.find( y * snap.width + x );
+            if( mp_fields_it != mp_fields_by_tile.end() ) {
+                for( const snapshot::field_desc &fd : mp_fields_it->second->fields ) {
+                    const field_type_str_id ft( fd.type );
+                    if( ft.is_valid() ) {
+                        fld.add_field( ft.id(), fd.intensity > 0 ? fd.intensity : 1 );
+                    }
+                }
+            } else if( !t.field.empty() ) {
                 const field_type_str_id ft( t.field );
                 if( ft.is_valid() ) {
                     fld.add_field( ft.id(), t.field_intensity > 0 ? t.field_intensity : 1 );
@@ -11437,6 +11452,50 @@ void run_view_loop()
                             if( mp_uid_phase == 1 && mp_uid_ms > 4000 ) {
                                 mp_inv_log( "test: uid split done" );
                                 ++mp_uid_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "multi_field" ) {
+                        // DDA MP v4.0a-366: host puts fd_blood + fd_smoke on
+                        // one adjacent tile; the mirror must keep both.
+                        static int mp_mf_phase = 0;
+                        static auto mp_mf_t0 = std::chrono::steady_clock::now();
+                        if( mp_mf_phase == 0 ) {
+                            mp_mf_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_multi_field", 0, {} );
+                            mp_inv_log( "test: multi field request" );
+                            ++mp_mf_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_mf_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_mf_t0 ).count();
+                            if( mp_mf_phase == 1 && mp_mf_ms > 3000 ) {
+                                const tripoint_bub_ms p =
+                                    get_avatar().pos_bub() + tripoint_rel_ms( 1, 0, 0 );
+                                int blood = 0;
+                                int smoke = 0;
+                                unsigned fields = 0;
+                                if( get_map().inbounds( p ) ) {
+                                    const field &fld = get_map().field_at( p );
+                                    fields = fld.field_count();
+                                    for( const auto &fp : fld ) {
+                                        if( fp.second.get_field_type() == fd_blood.id() ) {
+                                            blood = fp.second.get_field_intensity();
+                                        } else if( fp.second.get_field_type() ==
+                                                   fd_smoke.id() ) {
+                                            smoke = fp.second.get_field_intensity();
+                                        }
+                                    }
+                                }
+                                const bool ok = blood == 1 && smoke == 2;
+                                mp_inv_log( string_format(
+                                                "test multi field client fields=%u blood=%d "
+                                                "smoke=%d ok=%d", fields, blood, smoke,
+                                                ok ? 1 : 0 ) );
+                                ++mp_mf_phase;
                                 sent = true;
                             } else {
                                 sent = false;

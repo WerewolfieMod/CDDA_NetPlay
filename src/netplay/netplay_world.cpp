@@ -492,6 +492,25 @@ static void mine_tiles( snapshot &out, avatar &u, Character *viewer, map &here,
                             t.field_intensity = static_cast<uint8_t>(
                                                     std::min( fe->get_field_intensity(), 255 ) );
                         }
+                        // DDA MP v4.0a-366: keep every field, not just the
+                        // displayed one. The client mirror must answer
+                        // field_at()/field_count() like the host.
+                        snapshot::field_tile ftile;
+                        ftile.index = static_cast<int>( out.tiles.size() );
+                        for( const auto &field_pair : fld ) {
+                            const field_entry &entry = field_pair.second;
+                            if( !entry.is_field_alive() ) {
+                                continue;
+                            }
+                            snapshot::field_desc fd;
+                            fd.type = entry.get_field_type().id().str();
+                            fd.intensity = static_cast<uint8_t>(
+                                               std::min( entry.get_field_intensity(), 255 ) );
+                            ftile.fields.push_back( std::move( fd ) );
+                        }
+                        if( !ftile.fields.empty() ) {
+                            out.field_tiles.push_back( std::move( ftile ) );
+                        }
                     }
                     monster *m = get_creature_tracker().creature_at<monster>( p );
                     if( m != nullptr && m->type != nullptr && m->type->id.is_valid() ) {
@@ -12287,6 +12306,49 @@ static bool mp_cmd_test_body_verify( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_multi_field( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-366: put two fields on one tile and push a fresh frame.
+    // The client must keep both (the old snapshot carried only the displayed
+    // field). fd_blood/fd_smoke are permanent here, so no turn race.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    const tripoint_bub_ms p = av->pos_bub() + tripoint_rel_ms( 1, 0, 0 );
+    if( here.inbounds( p ) ) {
+        here.field_at( p ).clear();
+        here.add_field( p, fd_blood, 1 );
+        here.add_field( p, fd_smoke, 2 );
+        const field &fld = here.field_at( p );
+        int blood = 0;
+        int smoke = 0;
+        for( const auto &fp : fld ) {
+            if( fp.second.get_field_type() == fd_blood.id() ) {
+                blood = fp.second.get_field_intensity();
+            } else if( fp.second.get_field_type() == fd_smoke.id() ) {
+                smoke = fp.second.get_field_intensity();
+            }
+        }
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+            std::fprintf( f,
+                          "test multi field host sid=%d pos=%d,%d fields=%u blood=%d smoke=%d\n",
+                          in.sid, p.x(), p.y(),
+                          static_cast<unsigned>( fld.field_count() ), blood, smoke );
+            std::fclose( f );
+        }
+        av_send_session_picture( in.sid, av->pos_bub(), av );
+    }
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -13469,6 +13531,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_mission_rebind", mp_cmd_test_mission_rebind );
         r.emplace( "test_body_setup", mp_cmd_test_body_setup );
         r.emplace( "test_body_verify", mp_cmd_test_body_verify );
+        r.emplace( "test_multi_field", mp_cmd_test_multi_field );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {
