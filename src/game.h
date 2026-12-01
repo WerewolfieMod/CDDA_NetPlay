@@ -968,6 +968,9 @@ class game
                                  Character &who );
         // Regular movement. Returns false if it failed for any reason
         bool walk_move( const tripoint_bub_ms &dest, bool via_ramp = false, bool furniture_move = false );
+        /// DDA MP v4.0a-363: full player-path move for a session avatar NPC.
+        bool walk_move( Character &who, const tripoint_bub_ms &dest,
+                        bool via_ramp = false, bool furniture_move = false );
         void on_move_effects();
         /// DDA MP v4.0a-359: the same player on-move effects for a session
         /// avatar (bionic power, stamina, martial arts), not just the host.
@@ -1056,6 +1059,10 @@ class game
         void insert_item( drop_locations &targets );
         // Places the player at the specified point; hurts feet, lists items etc.
         point_rel_sm place_player( const tripoint_bub_ms &dest, bool quick = false );
+        /// DDA MP v4.0a-363: the same placement rules for any Character. Avatar
+        /// callers keep the UI/auto-feature tail; NPC callers get world effects.
+        point_rel_sm place_player( Character &who, const tripoint_bub_ms &dest,
+                                   bool quick = false );
         void place_player_overmap( const tripoint_abs_omt &om_dest, bool move_player = true );
         void perhaps_add_random_npc( bool ignore_spawn_timers_and_rates );
         static void display_om_pathfinding_progress( size_t open_set, size_t known_size );
@@ -1071,7 +1078,12 @@ class game
         bool is_dangerous_tile( const tripoint_bub_ms &dest_loc ) const;
         std::vector<std::string> get_dangerous_tile( const tripoint_bub_ms &dest_loc,
                 size_t max = 0 ) const;
+        std::vector<std::string> get_dangerous_tile( const Character &who,
+                const tripoint_bub_ms &dest_loc, size_t max = 0 ) const;
         bool prompt_dangerous_tile( const tripoint_bub_ms &dest_loc,
+                                    std::vector<std::string> *harmful_stuff = nullptr ) const;
+        bool prompt_dangerous_tile( const Character &who,
+                                    const tripoint_bub_ms &dest_loc,
                                     std::vector<std::string> *harmful_stuff = nullptr ) const;
         // Pick up items from the given point
         void pickup( const tripoint_bub_ms &p );

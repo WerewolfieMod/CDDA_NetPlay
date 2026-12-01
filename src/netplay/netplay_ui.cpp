@@ -7738,6 +7738,14 @@ static void mp_run_prompt( const netplay::prompt_request &pr )
             ans.text = string_format( "%d,%d,%d", dir->x(), dir->y(), dir->z() );
         }
     } else if( pr.type == netplay::prompt_type::query_yn ) {
+        if( const char *test_yn = std::getenv( "DDA_MP_TEST_PROMPT_YN" );
+            test_yn != nullptr && test_yn[0] != '\0' ) {
+            ans.canceled = false;
+            ans.retval = std::atoi( test_yn ) != 0 ? 1 : 0;
+            netplay::client_send_prompt_answer( ans );
+            mp_inv_log( string_format( "prompt: auto yn=%d", ans.retval ) );
+            return;
+        }
         ans.canceled = false;
         ans.retval = query_yn( "%s", pr.text ) ? 1 : 0;
     } else if( pr.type == netplay::prompt_type::string_input ) {

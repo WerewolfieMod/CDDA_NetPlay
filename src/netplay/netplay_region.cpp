@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -69,6 +70,9 @@ std::map<int, int> mp_session_region;
 /* Which region's creatures the tracker currently holds. */
 int mp_active_region = 0;
 int mp_next_region_id = 1;
+/* DDA MP v4.0a-363: submap -> owner id (0 = host, >0 = split region).
+ * Rebuilt before every region tick so overlaps never simulate twice. */
+std::map<tripoint_abs_sm, int> mp_submap_owner;
 
 map *region_map( bubble_region &reg )
 {
@@ -94,6 +98,12 @@ bool in_region( bubble_region &reg, const tripoint_abs_ms &p )
 int chebyshev( const tripoint_abs_ms &a, const tripoint_abs_ms &b )
 {
     return std::max( std::abs( a.x() - b.x() ), std::abs( a.y() - b.y() ) );
+}
+
+tripoint_abs_ms submap_center( const tripoint_abs_sm &p )
+{
+    return project_to<coords::ms>( p ) +
+           tripoint_rel_ms( SEEX / 2, SEEY / 2, 0 );
 }
 
 void detach_monsters()
@@ -238,38 +248,52 @@ void maybe_test_teleport()
 {
     static bool teleported = false;
     static bool returned = false;
+    static std::set<int> teleported_sids;
     static std::chrono::steady_clock::time_point teleport_time =
         std::chrono::steady_clock::now();
 
-    if( !teleported ) {
-        const char *env = std::getenv( "DDA_MP_TEST_TELEPORT" );
-        if( env == nullptr || env[0] == '\0' ) {
-            return;
-        }
-        int dx = 0;
-        int dy = 0;
-        if( std::sscanf( env, "%d,%d", &dx, &dy ) != 2 ) {
-            teleported = true;
-            return;
-        }
+    const char *env = std::getenv( "DDA_MP_TEST_TELEPORT" );
+    if( env != nullptr && env[0] != '\0' ) {
+        std::vector<std::pair<int, npc *>> avatars;
         for( int sid : host_session_ids() ) {
-            npc *av = host_session_avatar_npc( sid );
-            if( av != nullptr ) {
-                const tripoint_abs_ms target =
-                    get_avatar().pos_abs() + tripoint_rel_ms( dx, dy, 0 );
-                av->setpos( target, false );
-                if( netplay::mp_diag_enabled() ) {
-                    if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
-                        std::fprintf( f, "region test teleport sid=%d to=%d,%d\n",
-                                      sid, target.x(), target.y() );
-                        std::fclose( f );
-                    }
-                }
-                teleported = true;
-                teleport_time = std::chrono::steady_clock::now();
-                break;
+            if( npc *av = host_session_avatar_npc( sid ) ) {
+                avatars.emplace_back( sid, av );
             }
         }
+        const auto teleport_one = [&]( int sid, npc *av, int tdx, int tdy ) {
+            const tripoint_abs_ms target =
+                get_avatar().pos_abs() + tripoint_rel_ms( tdx, tdy, 0 );
+            av->setpos( target, false );
+            teleported_sids.insert( sid );
+            teleported = true;
+            teleport_time = std::chrono::steady_clock::now();
+            if( netplay::mp_diag_enabled() ) {
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+                    std::fprintf( f, "region test teleport sid=%d to=%d,%d\n",
+                                  sid, target.x(), target.y() );
+                    std::fclose( f );
+                }
+            }
+        };
+        static const char *offset_env[] = { "DDA_MP_TEST_TELEPORT",
+                                            "DDA_MP_TEST_TELEPORT_B",
+                                            "DDA_MP_TEST_TELEPORT_C"
+                                          };
+        for( std::size_t i = 0; i < avatars.size() && i < 3; ++i ) {
+            const int sid = avatars[i].first;
+            if( teleported_sids.count( sid ) != 0 ) {
+                continue;
+            }
+            const char *spec = std::getenv( offset_env[i] );
+            int tdx = 0;
+            int tdy = 0;
+            if( spec != nullptr && spec[0] != '\0' &&
+                std::sscanf( spec, "%d,%d", &tdx, &tdy ) == 2 ) {
+                teleport_one( sid, avatars[i].second, tdx, tdy );
+            }
+        }
+    }
+    if( !teleported ) {
         return;
     }
 
@@ -464,6 +488,87 @@ void host_region_sync()
     ( void )changed;
 }
 
+void host_rebuild_submap_ownership()
+{
+    mp_submap_owner.clear();
+    if( !host_is_running() || mp_regions.empty() ) {
+        return;
+    }
+    map *host_map = region_map( mp_host_region );
+    std::vector<bubble_region *> regions;
+    regions.reserve( mp_regions.size() );
+    for( auto &entry : mp_regions ) {
+        if( entry.second.owned && !entry.second.sessions.empty() ) {
+            regions.push_back( &entry.second );
+        }
+    }
+    if( regions.empty() ) {
+        return;
+    }
+    for( bubble_region *reg : regions ) {
+        map *here = region_map( *reg );
+        if( here == nullptr ) {
+            continue;
+        }
+        const tripoint_abs_sm origin = here->get_abs_sub();
+        const int size = here->getmapsize();
+        for( int x = 0; x < size; ++x ) {
+            for( int y = 0; y < size; ++y ) {
+                const tripoint_abs_sm p( origin.x() + x, origin.y() + y, origin.z() );
+                if( host_map != nullptr && host_map->contains_abs_submap_xy( p ) ) {
+                    // The host tick always owns its own bubble.
+                    mp_submap_owner[p] = 0;
+                    continue;
+                }
+                int best = 0;
+                int best_dist = INT_MAX;
+                for( bubble_region *candidate : regions ) {
+                    map *cand_map = region_map( *candidate );
+                    if( cand_map == nullptr || !cand_map->contains_abs_submap_xy( p ) ) {
+                        continue;
+                    }
+                    const int dist = chebyshev( submap_center( p ), candidate->center );
+                    if( dist < best_dist ||
+                        ( dist == best_dist && candidate->id < best ) ) {
+                        best = candidate->id;
+                        best_dist = dist;
+                    }
+                }
+                if( best > 0 ) {
+                    mp_submap_owner[p] = best;
+                }
+            }
+        }
+    }
+    if( std::getenv( "DDA_MP_TEST_SPLIT_TRACE" ) != nullptr ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+            for( bubble_region *reg : regions ) {
+                int owned = 0;
+                for( const auto &entry : mp_submap_owner ) {
+                    if( entry.second == reg->id ) {
+                        ++owned;
+                    }
+                }
+                std::fprintf( f,
+                              "test region owner region=%d owned=%d center=%d,%d\n",
+                              reg->id, owned, reg->center.x(), reg->center.y() );
+            }
+            std::fclose( f );
+        }
+    }
+}
+
+bool host_submap_owned_by_region( int id, const tripoint_abs_sm &p )
+{
+    const auto it = mp_submap_owner.find( p );
+    return it != mp_submap_owner.end() && it->second == id;
+}
+
+int host_active_region()
+{
+    return mp_active_region;
+}
+
 void host_region_shutdown()
 {
     if( mp_active_region != 0 ) {
@@ -474,6 +579,7 @@ void host_region_shutdown()
     }
     mp_regions.clear();
     mp_session_region.clear();
+    mp_submap_owner.clear();
     mp_next_region_id = 1;
 }
 
@@ -529,6 +635,7 @@ void host_tick_split_regions( const std::function<void( Character & )> &tick )
         return;
     }
     host_region_sync();
+    host_rebuild_submap_ownership();
     // Snapshot the jobs: region_scope may create/destroy regions through
     // mapgen or an activity, and iterating the live map would be unsafe.
     std::vector<std::pair<int, int>> jobs;

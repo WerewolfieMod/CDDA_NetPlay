@@ -2910,7 +2910,7 @@ bool npc::is_travelling() const
 Creature::Attitude npc::attitude_to( const Creature &other ) const
 {
     const auto same_as = []( const Creature * lhs, const Creature * rhs ) {
-        return &lhs == &rhs;
+        return lhs == rhs;
     };
 
     for( const weak_ptr_fast<Creature> &buddy : ai_cache.friends ) {
@@ -2940,7 +2940,17 @@ Creature::Attitude npc::attitude_to( const Creature &other ) const
     }
 
     Character &player_character = get_player_character();
+    // DDA MP v4.0a-363: two session avatars are both player allies; without
+    // this shortcut their attitude_to() calls bounce through each other and
+    // overflow the stack when a second client joins.
+    if( netplay::is_session_avatar( *this ) && other.is_npc() &&
+        netplay::is_session_avatar( *other.as_npc() ) ) {
+        return Attitude::FRIENDLY;
+    }
     if( is_player_ally() ) {
+        if( &player_character == this ) {
+            return Attitude::NEUTRAL;
+        }
         // Friendly NPCs share player's alliances
         return player_character.attitude_to( other );
     }

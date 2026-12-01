@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "avatar.h"
+#include "avatar_action.h"
 #include "action.h"
 #include "activity_actor_definitions.h"
 #include "bubble_context.h"
@@ -3565,278 +3566,66 @@ void host_pump_avatar_keys()
                 break;
             }
         }
-        // DDA MP v4.0a-359: session avatars take the player's movement rules
-        // where npc::move_to does not model them: small passages, mounts and
-        // swimming. The rest of the player path (traps/fields/vehicle doors)
-        // is already reached through npc::move_to.
-        bool mp_swim_move = false;
+        // DDA MP v4.0a-363: route the session avatar through the same
+        // avatar_action::move + game::walk_move path as the host player.
         {
-            static const json_character_flag json_flag_WATERWALKING( "WATERWALKING" );
-            static const json_character_flag json_flag_FLOTATION( "FLOTATION" );
-            static const efftype_id effect_winded( "winded" );
-            static const skill_id skill_swimming( "swimming" );
-            if( here.has_flag_ter( ter_furn_flag::TFLAG_SMALL_PASSAGE, dst ) ) {
-                if( npc_ptr->get_size() > creature_size::medium ) {
-                    netplay::host_send_event_to_sid(
-                        sk.sid, _( "You can't fit there." ), static_cast<int>( m_warning ) );
-                    break;
-                }
-                if( npc_ptr->is_mounted() && npc_ptr->mounted_creature &&
-                    npc_ptr->mounted_creature->get_size() > creature_size::medium ) {
-                    netplay::host_send_event_to_sid(
-                        sk.sid, _( "Your mount can't fit there." ),
-                        static_cast<int>( m_warning ) );
-                    break;
-                }
-            }
-            if( npc_ptr->is_mounted() && !npc_ptr->check_mount_will_move( dst ) ) {
-                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
-                    std::fprintf( f, "test mount fear blocked sid=%d dst=%d,%d\n",
-                                  sk.sid, dst.x(), dst.y() );
-                    std::fclose( f );
-                }
-                av_move_pool[sk.sid] = std::max(
-                                           0, npc_ptr->get_moves() -
-                                           static_cast<int>( npc_ptr->get_speed() * 0.2 ) );
-                npc_ptr->set_moves( av_move_pool[sk.sid] );
-                break;
-            }
-            const bool toSwimmable =
-                here.has_flag( ter_furn_flag::TFLAG_SWIMMABLE, dst ) &&
-                !here.has_flag_furn( "BRIDGE", dst );
-            const bool toDeepWater =
-                here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, dst ) &&
-                !here.has_flag_furn( "BRIDGE", dst );
-            const bool fromSwimmable =
-                here.has_flag( ter_furn_flag::TFLAG_SWIMMABLE, npc_ptr->pos_bub() );
-            const bool fromDeepWater =
-                here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, npc_ptr->pos_bub() );
-            const bool fromBoat = static_cast<bool>( here.veh_at( npc_ptr->pos_bub() ) );
-            const bool toBoat = static_cast<bool>( here.veh_at( dst ) );
-            const bool waterWalking = npc_ptr->has_flag( json_flag_WATERWALKING );
-            if( toDeepWater && !toBoat && !waterWalking ) {
-                if( npc_ptr->is_mounted() ) {
-                    monster *mount = npc_ptr->mounted_creature.get();
-                    if( mount == nullptr || !mount->swims() ||
-                        mount->get_size() < npc_ptr->get_size() + 2 ) {
-                        if( mount == nullptr ) {
-                            netplay::host_send_event_to_sid(
-                                sk.sid, _( "Your mount cannot swim while it is carrying you!" ),
-                                static_cast<int>( m_warning ) );
-                        } else {
-                            netplay::host_send_event_fmt_to_sid(
-                                sk.sid, "The %s cannot swim while it is carrying you!",
-                                { mp_creature_arg( mount ) }, static_cast<int>( m_warning ) );
-                        }
-                        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
-                            std::fprintf( f,
-                                          "test mount swim blocked sid=%d dst=%d,%d mount=%s\n",
-                                          sk.sid, dst.x(), dst.y(),
-                                          mount != nullptr ? mount->get_name().c_str() : "-" );
-                            std::fclose( f );
-                        }
-                        break;
-                    }
-                }
-                mp_swim_move = true;
-                npc_ptr->is_swimming = true;
-                g->water_affect_items( *npc_ptr );
-                npc_ptr->practice( skill_swimming, npc_ptr->is_underwater() ? 2 : 1 );
-                if( ( npc_ptr->swim_speed() >= 500 ||
-                      npc_ptr->has_effect( effect_winded ) ) &&
-                    !waterWalking && !npc_ptr->worn_with_flag( json_flag_FLOTATION ) ) {
-                    if( !npc_ptr->is_underwater() ) {
-                        npc_ptr->set_underwater( true );
-                    }
-                }
-                if( npc_ptr->oxygen <= 5 && npc_ptr->is_underwater() ) {
-                    netplay::host_send_event_to_sid(
-                        sk.sid, _( "You need to breathe!" ),
-                        static_cast<int>( m_warning ) );
-                }
-            } else if( ( fromSwimmable || fromDeepWater ) &&
-                       ( !toSwimmable || !toDeepWater || toBoat ) ) {
-                npc_ptr->is_swimming = false;
-                // DDA MP v4.0a-362: leaving water must also clear the
-                // underwater flag, or the avatar keeps drowning/vision
-                // penalties while standing on dry land.
-                npc_ptr->set_underwater( false );
-            }
-        }
-        // DDA MP v4.0a-2: a step pays the price the engine charges an NPC's
-        // own walk move, out of the avatar's move pool (refilled every world
-        // turn). Speed, terrain and obstacles all cost real move points, so
-        // the player's keyrate is naturally limited to what the body can do
-        // per turn instead of flooding the world with steps.
-        int mp_step_cost = 0;
-        {
-            const tripoint_bub_ms pos = npc_ptr->pos_bub();
-            const bool diag = trigdist && pos.x() != dst.x() && pos.y() != dst.y();
-            if( mp_swim_move ) {
-                mp_step_cost = static_cast<int>(
-                                   std::min( 200, npc_ptr->swim_speed() ) *
-                                   ( diag ? 1.4142f : 1.0f ) );
-            } else {
-                mp_step_cost = npc_ptr->run_cost( here.combined_movecost( pos, dst ), diag );
-            }
+            const tripoint_rel_ms mp_step = dst - npc_ptr->pos_bub();
             auto pool_it = av_move_pool.find( sk.sid );
             if( pool_it == av_move_pool.end() ) {
                 pool_it = av_move_pool.insert( { sk.sid, npc_ptr->get_speed() } ).first;
             }
-            // DDA MP v4.0a-11: a step may cost more than one turn's pool (bench,
-            // dresser, rubble...). Vanilla lets the player spend what they have
-            // for such a move; requiring cost <= pool made furniture impassable.
-            if( pool_it->second <= 0 ) {
-                // pool exhausted: the move waits for the next world turn;
-                // the key is NOT eaten вЂ” the session keeps its single action
-                // in flight until the pool can pay for it. Break, not
-                // continue: the key is back at the front of its slot and
-                // would spin this pump forever otherwise; the next pump run
-                // (after the next world turn refills the pool) retries it.
-                // The step cannot be paid: DROP the key (do not queue it for a
-                // later turn вЂ” a delayed automatic move reads as "my input was
-                // ignored and then happened by itself"). The player presses
-                // again when the host's turn starts a new round.
-                if( !netplay::host_session_afk( sk.sid ) &&
-                    !netplay::long_wait_active() &&
-                    !av_waiting_for_turn[sk.sid] ) {
-                    av_waiting_for_turn[sk.sid] = true;
-                    netplay::host_send_hover_to_sid( sk.sid, netplay::fork_text( "Waiting for other players..." ) );
-                }
-                // No action point left for this order: the player is done for
-                // this round. Do not block the host's turn on an exhausted
-                // pool (that deadlocked both sides until a manual wait).
-                av_mark_acted( sk.sid );
-                break;
-            }
-        }
-        if( npc_ptr->get_grab_type() != object_type::NONE ) {
-            const tripoint_rel_ms gdp = dst - npc_ptr->pos_bub();
-            const object_type grab = npc_ptr->get_grab_type();
-            if( grab == object_type::FURNITURE ) {
-                npc_ptr->assign_activity( move_furniture_activity_actor( gdp, false ) );
-            } else if( grab == object_type::FURNITURE_ON_VEHICLE ) {
-                npc_ptr->assign_activity(
-                    move_furniture_on_vehicle_activity_actor( gdp, false ) );
-            } else {
-                npc_ptr->grab( object_type::NONE );
-            }
-            if( !npc_ptr->activity.is_null() ) {
-                av_mark_acted( sk.sid );
-                av_send_status( sk.sid );
-                av_send_session_picture( sk.sid, npc_ptr->pos_bub(), npc_ptr.get() );
-                break;
-            }
-        }
-        if( !npc_ptr->is_mounted() ) {
-            npc_ptr->set_activity_level( npc_ptr->current_movement_mode()->exertion_level() );
-        } else if( npc_ptr->get_steed_type() == steed_type::ANIMAL ) {
-            npc_ptr->set_activity_level(
-                npc_ptr->current_movement_mode()->exertion_level_animal_riding() );
-        }
-        if( mp_swim_move || ( here.inbounds( dst ) && npc_ptr->can_move_to( dst ) ) ) {
+            npc_ptr->set_moves( pool_it->second );
+            const int mp_moves_before = npc_ptr->get_moves();
             const tripoint_bub_ms mp_from = npc_ptr->pos_bub();
-            if( mp_swim_move ) {
-                if( npc_ptr->in_vehicle ) {
-                    here.unboard_vehicle( npc_ptr->pos_bub() );
+            const bool mp_to_deep = here.has_flag( ter_furn_flag::TFLAG_DEEP_WATER, dst );
+            const bool mp_was_mounted = npc_ptr->is_mounted();
+            mp_prompt_scope mp_ps( sk.sid );
+            const bool mp_moved = avatar_action::move( *npc_ptr, here, mp_step );
+            const int mp_spent = std::max( 0, mp_moves_before - npc_ptr->get_moves() );
+            pool_it->second = std::max( 0, npc_ptr->get_moves() );
+            if( netplay::host_session_afk( sk.sid ) ) {
+                pool_it->second += mp_spent;
+            }
+            npc_ptr->set_moves( pool_it->second );
+            av_mark_acted( sk.sid );
+            if( mp_to_deep && mp_was_mounted && !mp_moved ) {
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f, "test mount swim blocked sid=%d dst=%d,%d\n",
+                                  sk.sid, dst.x(), dst.y() );
+                    std::fclose( f );
                 }
-                npc_ptr->setpos( here, dst );
-                if( here.veh_at( dst ).part_with_feature( VPFLAG_BOARDABLE, true ) ) {
-                    here.board_vehicle( dst, npc_ptr.get() );
-                }
-                here.creature_on_trap( *npc_ptr );
-                here.creature_in_field( *npc_ptr );
-                npc_ptr->burn_move_stamina( mp_step_cost );
-                // DDA MP v4.0a-362: match avatar_action::swim(): entering
-                // water drenches the body, with the underwater variant when
-                // the swimmer is submerged.
-                {
-                    body_part_set mp_wet;
-                    if( npc_ptr->is_underwater() ) {
-                        mp_wet = npc_ptr->get_drenching_body_parts();
-                    } else {
-                        mp_wet = npc_ptr->get_drenching_body_parts( false, true, true );
-                    }
-                    npc_ptr->drench( 100, mp_wet, false );
-                }
-                g->on_move_effects( *npc_ptr );
+            } else if( mp_to_deep && mp_moved && npc_ptr->pos_bub() != mp_from ) {
                 if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
                     std::fprintf( f,
                                   "test swim move sid=%d from=%d,%d to=%d,%d cost=%d "
                                   "swimming=%d underwater=%d oxygen=%d\n",
-                                  sk.sid, mp_from.x(), mp_from.y(), dst.x(), dst.y(),
-                                  mp_step_cost, npc_ptr->is_swimming ? 1 : 0,
+                                  sk.sid, mp_from.x(), mp_from.y(),
+                                  npc_ptr->pos_bub().x(), npc_ptr->pos_bub().y(),
+                                  mp_spent, npc_ptr->is_swimming ? 1 : 0,
                                   npc_ptr->is_underwater() ? 1 : 0, npc_ptr->oxygen );
                     std::fclose( f );
                 }
-            } else {
-                npc_ptr->move_to( dst );
-                if( npc_ptr->pos_bub() != mp_from ) {
-                    // Any ordinary walk is a dry/boat move here; always
-                    // surface, matching game::walk_move().
-                    npc_ptr->set_underwater( false );
-                    g->on_move_effects( *npc_ptr );
-                }
             }
-            // DDA MP v4.0a-7: actually spend the pool (owned by netplay вЂ” the
-            // NPC loader resets the engine moves on every bubble flip).
-            av_move_pool[sk.sid] = std::max( 0, av_move_pool[sk.sid] - mp_step_cost );
-            if( netplay::host_session_afk( sk.sid ) ) {
-                // DDA MP v4.0a-90/163: only THIS client's AFK refunds its
-                // step. The host's own long wait must not: the client's steps
-                // then never exhaust the pool, no world turn happens and its
-                // minimap/log freeze.
-                av_move_pool[sk.sid] += mp_step_cost;
+            g->mp_anchor_map_on( *npc_ptr, true );
+            if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+                std::fprintf( f,
+                              "srv walk sid=%d from=%d,%d to=%d,%d moved=%d spent=%d "
+                              "pool=%d act=%s\n",
+                              sk.sid, mp_from.x(), mp_from.y(),
+                              npc_ptr->pos_bub().x(), npc_ptr->pos_bub().y(),
+                              mp_moved ? 1 : 0, mp_spent, pool_it->second,
+                              act.c_str() );
+                std::fclose( f );
             }
-            npc_ptr->set_moves( av_move_pool[sk.sid] );
-            // DDA MP v4.0a-11: same rule as the host's game::walk_move вЂ” tell the
-            // client only when the destination tile is slower than the tile it
-            // left ("Moving onto this %s is slow!"), never for leaving it.
-            if( here.move_cost( dst ) > here.move_cost( mp_from ) ) {
-                netplay::host_send_event_fmt_to_sid(
-                    sk.sid, "Moving onto this %s is slow!",
-                    { mp_ter_arg( here, dst ) },
-                    static_cast<int>( m_warning ) );            }
-            // DDA MP: this noise came from another player's avatar вЂ” the
-            // host's "?" placement must check whether it sees the avatar,
-            // not the tile it just left (which may peek around a corner).
-            sounds::tag_last_sound_as_remote_player( npc_ptr->getID().get_value(), mp_from );
-            // show the step to its own session immediately: without this the
-            // movement would wait for the parity tick below
-            av_send_session_picture( sk.sid, dst, npc_ptr.get() );
-            // DDA MP v4.0a-163: refresh the status/minimap with every step.
-            // When the host long-waits the world turn (and its status push)
-            // is driven by the clients, but the transient NPC lookup could
-            // skip that push and leave the client's minimap frozen at the
-            // join position.
-            av_send_status( sk.sid );
-            if( netplay::mp_diag_enabled() ) {
-                const long long mp_total_ms = mp_ms_since( mp_t0 );
-                const int mp_dist = rl_dist( get_avatar().pos_bub(), npc_ptr->pos_bub() );
-                    if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
-                    const long long wms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                              std::chrono::system_clock::now().time_since_epoch() ).count();
-                    std::fprintf( f, "srv step wms=%lld sid=%d dist=%d anchor=%lldms total=%lldms dst=%d,%d\n",
-                                  wms, sk.sid, mp_dist, mp_anchor_ms, mp_total_ms,
-                                  dst.x(), dst.y() );
-                    std::fclose( f );
-                }
-            }
-            // parity: this bind acted since the last world turn
-            av_mark_acted( sk.sid );
-            // The step went through; tell the client whether its round is over.
-            if( av_move_pool[sk.sid] <= 0 && !netplay::host_session_afk( sk.sid ) &&
-        !netplay::long_wait_active() ) {
+            if( pool_it->second <= 0 && !netplay::host_session_afk( sk.sid ) &&
+                !netplay::long_wait_active() ) {
                 av_waiting_for_turn[sk.sid] = true;
                 netplay::host_send_hover_to_sid( sk.sid, netplay::fork_text( "Waiting for other players..." ) );
             } else {
                 netplay::host_send_hover_to_sid( sk.sid, "" );
             }
-            // DDA MP v4.0a-7: the shared world turn is NOT synthesized here
-            // any more. The client's step spends its move pool, and the world
-            // advances only when the host takes a turn вЂ” so a client can never
-            // act twice while the host stands still (and the host's own turn
-            // is gated on the client having acted).
+            av_send_session_picture( sk.sid, npc_ptr->pos_bub(), npc_ptr.get() );
+            av_send_status( sk.sid );
             break;
         }
     }

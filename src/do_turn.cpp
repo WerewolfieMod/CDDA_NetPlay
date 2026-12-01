@@ -548,9 +548,10 @@ void tick_split_region( Character &viewer )
     // vehicles are not simulated twice per turn.
     map &host_map = g->mp_host_map();
     const bool split_tick = &m != &host_map;
+    const int tick_region = netplay::host_active_region();
     if( split_tick ) {
-        m.set_submap_tick_filter( [&host_map]( const tripoint_abs_sm & p ) {
-            return !host_map.contains_abs_submap_xy( p );
+        m.set_submap_tick_filter( [tick_region]( const tripoint_abs_sm & p ) {
+            return netplay::host_submap_owned_by_region( tick_region, p );
         } );
         if( std::getenv( "DDA_MP_TEST_SPLIT_TRACE" ) != nullptr ) {
             const tripoint_abs_sm origin = m.get_abs_sub();
@@ -558,9 +559,13 @@ void tick_split_region( Character &viewer )
             int overlap = 0;
             int outside = 0;
             int tick_overlap = 0;
+            int owned = 0;
             for( int x = 0; x < size; ++x ) {
                 for( int y = 0; y < size; ++y ) {
                     const tripoint_abs_sm a( origin.x() + x, origin.y() + y, origin.z() );
+                    if( m.should_tick_submap( a ) ) {
+                        ++owned;
+                    }
                     if( host_map.contains_abs_submap_xy( a ) ) {
                         ++overlap;
                         if( m.should_tick_submap( a ) ) {
@@ -573,10 +578,11 @@ void tick_split_region( Character &viewer )
             }
             if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
                 std::fprintf( f,
-                              "test split tick trace turn=%d abs=%d,%d,%d overlap=%d "
-                              "outside=%d tick_overlap=%d\n",
-                              to_turn<int>( calendar::turn ), origin.x(), origin.y(),
-                              origin.z(), overlap, outside, tick_overlap );
+                              "test split tick trace turn=%d region=%d abs=%d,%d,%d "
+                              "overlap=%d outside=%d owned=%d tick_overlap=%d\n",
+                              to_turn<int>( calendar::turn ), tick_region,
+                              origin.x(), origin.y(), origin.z(), overlap, outside,
+                              owned, tick_overlap );
                 std::fclose( f );
             }
         }

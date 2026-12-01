@@ -2963,6 +2963,8 @@ class Character : public Creature, public visitable
         weak_ptr_fast<Creature> last_target;
         std::optional<tripoint_abs_ms> last_target_pos;
         std::optional<tripoint_abs_ms> last_magic_target_pos;
+        // amount of turns since last check for pocket noise
+        time_point last_pocket_noise = time_point( 0 );
         // Save favorite ammo location
         item_location ammo_location;
         // FIXME: The presence of camps should be global objects, this should only be knowledge of camps (at best)

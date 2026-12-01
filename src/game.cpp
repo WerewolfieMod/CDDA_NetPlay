@@ -7570,6 +7570,12 @@ bool game::is_dangerous_tile( const tripoint_bub_ms &dest_loc ) const
 bool game::prompt_dangerous_tile( const tripoint_bub_ms &dest_loc,
                                   std::vector<std::string> *harmful_stuff ) const
 {
+    return prompt_dangerous_tile( u, dest_loc, harmful_stuff );
+}
+
+bool game::prompt_dangerous_tile( const Character &u, const tripoint_bub_ms &dest_loc,
+                                  std::vector<std::string> *harmful_stuff ) const
+{
     map &here = get_map();
 
     if( u.has_effect( effect_stunned ) || u.has_effect( effect_psi_stunned ) ) {
@@ -7577,7 +7583,7 @@ bool game::prompt_dangerous_tile( const tripoint_bub_ms &dest_loc,
     }
 
     if( harmful_stuff == nullptr ) {
-        auto dangerous_tile = get_dangerous_tile( dest_loc );
+        auto dangerous_tile = get_dangerous_tile( u, dest_loc );
         harmful_stuff = &dangerous_tile;
     }
 
@@ -7602,6 +7608,12 @@ bool game::prompt_dangerous_tile( const tripoint_bub_ms &dest_loc,
 
 std::vector<std::string> game::get_dangerous_tile( const tripoint_bub_ms &dest_loc,
         const size_t max ) const
+{
+    return get_dangerous_tile( u, dest_loc, max );
+}
+
+std::vector<std::string> game::get_dangerous_tile( const Character &u,
+        const tripoint_bub_ms &dest_loc, const size_t max ) const
 {
     map &here = get_map();
 
@@ -7691,7 +7703,7 @@ std::vector<std::string> game::get_dangerous_tile( const tripoint_bub_ms &dest_l
         body_part_hand_l, body_part_hand_r, body_part_torso
     };
 
-    const auto sharp_bp_check = [this]( bodypart_id bp ) {
+    const auto sharp_bp_check = [this, &u]( bodypart_id bp ) {
         return u.immune_to( bp, { damage_cut, 10 } );
     };
 
@@ -7724,8 +7736,14 @@ std::vector<std::string> game::get_dangerous_tile( const tripoint_bub_ms &dest_l
 bool game::walk_move( const tripoint_bub_ms &dest_loc, const bool via_ramp,
                       const bool furniture_move )
 {
+    return walk_move( u, dest_loc, via_ramp, furniture_move );
+}
+
+bool game::walk_move( Character &u, const tripoint_bub_ms &dest_loc,
+                      const bool via_ramp, const bool furniture_move )
+{
     if( u.has_flag( json_flag_PHASE_MOVEMENT ) ) {
-        place_player( dest_loc );
+        place_player( u, dest_loc );
         return true; // debug trait immunity to gravity, walls etc
     }
     map &here = get_map();
@@ -7864,22 +7882,22 @@ bool game::walk_move( const tripoint_bub_ms &dest_loc, const bool via_ramp,
     }
     u.set_underwater( false );
 
-    std::vector<std::string> harmful_stuff = get_dangerous_tile( dest_loc );
+    std::vector<std::string> harmful_stuff = get_dangerous_tile( u, dest_loc );
     if( !shifting_furniture && !pushing && !harmful_stuff.empty() ) {
         if( harmful_stuff.size() == 1 && harmful_stuff[0] == "ledge" ) {
             iexamine::ledge( u, tripoint_bub_ms( dest_loc ) );
             return true;
         } else if( get_option<std::string>( "DANGEROUS_TERRAIN_WARNING_PROMPT" ) == "ALWAYS" &&
-                   !prompt_dangerous_tile( dest_loc, &harmful_stuff ) ) {
+                   !prompt_dangerous_tile( u, dest_loc, &harmful_stuff ) ) {
             return true;
         } else if( get_option<std::string>( "DANGEROUS_TERRAIN_WARNING_PROMPT" ) == "RUNNING" &&
-                   ( !u.is_running() || !prompt_dangerous_tile( dest_loc, &harmful_stuff ) ) ) {
+                   ( !u.is_running() || !prompt_dangerous_tile( u, dest_loc, &harmful_stuff ) ) ) {
             add_msg( m_warning,
                      _( "Stepping into that %1$s looks risky.  Run into it if you wish to enter anyway." ),
                      enumerate_as_string( harmful_stuff ) );
             return true;
         } else if( get_option<std::string>( "DANGEROUS_TERRAIN_WARNING_PROMPT" ) == "CROUCHING" &&
-                   ( !u.is_crouching() || !prompt_dangerous_tile( dest_loc, &harmful_stuff ) ) ) {
+                   ( !u.is_crouching() || !prompt_dangerous_tile( u, dest_loc, &harmful_stuff ) ) ) {
             add_msg( m_warning,
                      _( "Stepping into that %1$s looks risky.  Crouch and move into it if you wish to enter anyway." ),
                      enumerate_as_string( harmful_stuff ) );
@@ -7905,7 +7923,7 @@ bool game::walk_move( const tripoint_bub_ms &dest_loc, const bool via_ramp,
                       modifier,
                       via_ramp, false, !impassable_field_ids.empty() && u.is_immune_fields( impassable_field_ids ) );
 
-    if( !furniture_move && grabbed_move( dest_loc - pos, via_ramp ) ) {
+    if( !furniture_move && grabbed_move( dest_loc - pos, via_ramp, false, u ) ) {
         return true;
     } else if( mcost == 0 ) {
         return false;
@@ -8027,12 +8045,12 @@ bool game::walk_move( const tripoint_bub_ms &dest_loc, const bool via_ramp,
 
     bool moving = dest_loc != oldpos;
 
-    point_rel_sm submap_shift = place_player( dest_loc );
+    point_rel_sm submap_shift = place_player( u, dest_loc );
     point_rel_ms ms_shift = coords::project_to<coords::ms>( submap_shift );
     oldpos = oldpos - ms_shift.raw();
 
-    if( moving ) {
-        cata_event_dispatch::avatar_moves( old_abs_pos, u, here );
+    if( moving && u.is_avatar() ) {
+        cata_event_dispatch::avatar_moves( old_abs_pos, *u.as_avatar(), here );
 
         // Add trail animation when sprinting
         if( get_option<bool>( "ANIMATIONS" ) && u.is_running() ) {
@@ -8082,7 +8100,7 @@ bool game::walk_move( const tripoint_bub_ms &dest_loc, const bool via_ramp,
         here.set_field_age( shifted_furn_dest, fd_fire, fire_age );
     }
 
-    if( u.is_hauling() ) {
+    if( u.is_hauling() && u.is_avatar() ) {
         start_hauling( oldpos );
     }
 
@@ -8096,7 +8114,7 @@ bool game::walk_move( const tripoint_bub_ms &dest_loc, const bool via_ramp,
         u.add_effect( effect_cramped_space, 2_turns, true );
     }
 
-    on_move_effects();
+    on_move_effects( u );
 
     return true;
 }
@@ -8254,6 +8272,11 @@ static void autopulp_or_butcher( avatar &u )
 }
 
 point_rel_sm game::place_player( const tripoint_bub_ms &dest_loc, bool quick )
+{
+    return place_player( u, dest_loc, quick );
+}
+
+point_rel_sm game::place_player( Character &u, const tripoint_bub_ms &dest_loc, bool quick )
 {
     map &here = get_map();
     const optional_vpart_position vp1 = here.veh_at( dest_loc );
@@ -8430,14 +8453,22 @@ point_rel_sm game::place_player( const tripoint_bub_ms &dest_loc, bool quick )
         mon->process_triggers();
         here.creature_in_field( *mon );
     }
-    point_rel_sm submap_shift = update_map( u, z_level_changed );
+    point_rel_sm submap_shift = point_rel_sm::zero;
+    if( u.is_avatar() ) {
+        submap_shift = update_map( *u.as_avatar(), z_level_changed );
+    } else {
+        // The region map is anchored by the netplay key pump; update_map()
+        // is hardwired to g->u and must not move the host avatar.
+        u.setpos( here, dest_loc, false );
+    }
     // Important: don't use dest_loc after this line. `update_map` may have shifted the map
     // and dest_loc was not adjusted and therefore is still in the un-shifted system and probably wrong.
     // If you must use it you can calculate the position in the new, shifted system with
     // adjusted_pos = ( old_pos.x - submap_shift.x * SEEX, old_pos.y - submap_shift.y * SEEY, old_pos.z )
 
     //Auto pulp or butcher and Auto foraging
-    if( !quick && get_option<bool>( "AUTO_FEATURES" )  && mostseen == 0 && !u.is_mounted() ) {
+    if( !quick && u.is_avatar() && get_option<bool>( "AUTO_FEATURES" ) &&
+        mostseen == 0 && !u.is_mounted() ) {
         static constexpr std::array<direction, 8> adjacentDir = {
             direction::NORTH, direction::NORTHEAST, direction::EAST, direction::SOUTHEAST,
             direction::SOUTH, direction::SOUTHWEST, direction::WEST, direction::NORTHWEST
@@ -8476,13 +8507,14 @@ point_rel_sm game::place_player( const tripoint_bub_ms &dest_loc, bool quick )
             }
         }
 
-        autopulp_or_butcher( u );
+        autopulp_or_butcher( *u.as_avatar() );
     }
 
     // Auto pickup
-    if( !quick && !u.is_mounted() && get_option<bool>( "AUTO_PICKUP" ) && !u.is_hauling() &&
+    if( !quick && u.is_avatar() && !u.is_mounted() &&
+        get_option<bool>( "AUTO_PICKUP" ) && !u.is_hauling() &&
         ( !get_option<bool>( "AUTO_PICKUP_SAFEMODE" ) ||
-          !u.get_mon_visible().has_dangerous_creature_in_proximity ) &&
+          !u.as_avatar()->get_mon_visible().has_dangerous_creature_in_proximity ) &&
         ( here.has_items( u.pos_bub() ) || get_option<bool>( "AUTO_PICKUP_ADJACENT" ) ) ) {
         Pickup::autopickup( u.pos_bub() );
     }
@@ -8510,7 +8542,8 @@ point_rel_sm game::place_player( const tripoint_bub_ms &dest_loc, bool quick )
     }
 
     // List items here
-    if( !quick && !here.has_flag( ter_furn_flag::TFLAG_SEALED, u.pos_bub() ) ) {
+    if( !quick && u.is_avatar() &&
+        !here.has_flag( ter_furn_flag::TFLAG_SEALED, u.pos_bub() ) ) {
         if( get_option<bool>( "NO_AUTO_PICKUP_ZONES_LIST_ITEMS" ) ||
             !check_zone( zone_type_NO_AUTO_PICKUP, u.pos_bub() ) ) {
             const map_stack &ms = here.i_at( u.pos_bub() );
@@ -8589,15 +8622,15 @@ point_rel_sm game::place_player( const tripoint_bub_ms &dest_loc, bool quick )
         }
     }
 
-    if( !was_in_control_same_pos &&
+    if( u.is_avatar() && !was_in_control_same_pos &&
         ( vp1.part_with_feature( "CONTROL_ANIMAL", true ) ||
           vp1.part_with_feature( "CONTROLS", true ) ) && u.in_vehicle && !u.is_mounted() ) {
         add_msg( _( "There are vehicle controls here." ) );
         if( !u.has_trait( trait_WAYFARER ) ) {
             add_msg( m_info, _( "%s to drive." ), press_x( ACTION_CONTROL_VEHICLE ) );
         }
-    } else if( vp1.part_with_feature( "CONTROLS", true ) && u.in_vehicle &&
-               u.is_mounted() ) {
+    } else if( u.is_avatar() && vp1.part_with_feature( "CONTROLS", true ) &&
+               u.in_vehicle && u.is_mounted() ) {
         add_msg( _( "There are vehicle controls here but you cannot reach them whilst mounted." ) );
     }
     return submap_shift;

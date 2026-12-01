@@ -80,6 +80,15 @@ void host_finish_save();
 /// True when the session's avatar lives in a second map.
 bool host_session_region_split( int sid );
 
+/// DDA MP v4.0a-363: deterministic ownership for overlapping regions.
+/// Before the region ticks, every loaded submap is assigned to the host or
+/// exactly one split region (nearest region center, lowest id on ties).
+void host_rebuild_submap_ownership();
+/// True when region `id` owns this submap for the current tick.
+bool host_submap_owned_by_region( int id, const tripoint_abs_sm &p );
+/// Region currently active in the engine context (0 = host).
+int host_active_region();
+
 /// Region id of a session (0 = host region, -1 = no session/avatar).
 int host_session_region( int sid );
 

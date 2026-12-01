@@ -112,7 +112,7 @@ static const trait_id trait_SHELL3( "SHELL3" );
 
 #define dbg(x) DebugLog((x),D_SDL) << __FILE__ << ":" << __LINE__ << ": "
 
-static bool check_water_affect_items( avatar &you )
+static bool check_water_affect_items( Character &you )
 {
     if( you.has_effect( effect_stunned ) || you.has_effect( effect_psi_stunned ) ) {
         return true;
@@ -171,11 +171,16 @@ static bool check_water_affect_items( avatar &you )
 
 bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
 {
+    return move( *static_cast<Character *>( &you ), m, d );
+}
+
+bool avatar_action::move( Character &you, map &m, const tripoint_rel_ms &d )
+{
     map &here = get_map();
 
     bool in_shell = you.has_active_mutation( trait_SHELL2 ) ||
                     you.has_active_mutation( trait_SHELL3 );
-    if( ( !g->check_safe_mode_allowed() ) || in_shell ) {
+    if( ( you.is_avatar() && !g->check_safe_mode_allowed() ) || in_shell ) {
         if( in_shell ) {
             add_msg( m_warning, _( "You can't move while in your shell.  Deactivate it to go mobile." ) );
         }
@@ -397,7 +402,8 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
                 you.abort_automove();
                 return false;
             }
-            if( !you.try_break_relax_gas( _( "Your willpower asserts itself, and so do you!" ),
+            if( you.is_avatar() &&
+                !you.as_avatar()->try_break_relax_gas( _( "Your willpower asserts itself, and so do you!" ),
                                           _( "You're too pacified to strike anything…" ) ) ) {
                 return false;
             }
@@ -412,7 +418,9 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
             if( critter.is_hallucination() ) {
                 critter.die( &m, &you );
             }
-            g->draw_hit_mon( dest_loc, critter, critter.is_dead() );
+            if( you.is_avatar() ) {
+                g->draw_hit_mon( dest_loc, critter, critter.is_dead() );
+            }
             return false;
         } else if( critter.has_flag( mon_flag_IMMOBILE ) || critter.has_effect( effect_harnessed ) ||
                    critter.has_effect( effect_ridden ) || critter.has_flag( json_flag_CANNOT_MOVE ) ) {
@@ -435,8 +443,12 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
             // DDA MP v4.0a-178: a netplay player avatar gets the co-op menu
             // (name, help with the current task, close) instead of the vanilla
             // NPC dialogue, mirroring the client's bump behaviour.
-            if( !netplay::host_interact_player( np ) ) {
-                g->npc_menu( np );
+            if( you.is_avatar() ) {
+                if( !netplay::host_interact_player( np ) ) {
+                    g->npc_menu( np );
+                }
+            } else {
+                you.add_msg_if_player( m_info, _( "There is a %s." ), np.get_name() );
             }
             return false;
         }
@@ -469,6 +481,11 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
 
     if( veh0 != nullptr && std::abs( veh0->velocity ) > 100 ) {
         if( veh1 == nullptr ) {
+            if( !you.is_avatar() ) {
+                you.add_msg_if_player( m_info,
+                                       _( "You can't jump out of a moving vehicle." ) );
+                return false;
+            }
             if( query_yn( _( "Dive from moving vehicle?" ) ) ) {
                 g->moving_vehicle_dismount( dest_loc );
             }
@@ -516,10 +533,10 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
                 add_msg( m_info, _( "%s to dive underwater." ),
                          press_x( ACTION_MOVE_DOWN ) );
             }
-            avatar_action::swim( here, get_avatar(), dest_loc );
+            avatar_action::swim( here, you, dest_loc );
         }
 
-        g->on_move_effects();
+        g->on_move_effects( you );
         return true;
     }
 
@@ -546,9 +563,9 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
 
     const tripoint_abs_ms old_abs_pos = you.pos_abs();
     const tripoint_abs_ms abs_dest_loc = here.get_abs( dest_loc );
-    if( g->walk_move( dest_loc, via_ramp ) ) {
+    if( g->walk_move( you, dest_loc, via_ramp ) ) {
         // AUTOPEEK: If safe mode would be triggered after the move, look around and move back
-        if( g->safe_mode == SAFE_MODE_ON && !you.is_running() &&
+        if( you.is_avatar() && g->safe_mode == SAFE_MODE_ON && !you.is_running() &&
             you.pos_abs() == abs_dest_loc ) {
             here.build_map_cache( dest_loc.z() );
             here.update_visibility_cache( dest_loc.z() );
@@ -566,10 +583,10 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
                 tripoint_bub_ms center( src_loc.x(), src_loc.y(), dest_loc.z() );
                 const look_around_result result = g->look_around( false, center, center, false, false, true );
                 if( result.peek_action != PA_MOVE ) {
-                    g->walk_move( src_loc, via_ramp );
+                    g->walk_move( *you.as_avatar(), src_loc, via_ramp );
                 } else {
                     add_msg( m_info, _( "Ignoring enemy!" ) );
-                    for( auto &elem : you.get_mon_visible().new_seen_mon ) {
+                    for( auto &elem : you.as_avatar()->get_mon_visible().new_seen_mon ) {
                         monster &critter = *elem;
                         critter.ignoring = rl_dist( you.pos_bub(), critter.pos_bub() );
                     }
@@ -580,11 +597,12 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
         }
         return true;
     }
-    if( g->phasing_move_enchant( dest_loc, you.calculate_by_enchantment( 0,
+    if( you.is_avatar() &&
+        g->phasing_move_enchant( dest_loc, you.calculate_by_enchantment( 0,
                                  enchant_vals::mod::PHASE_DISTANCE ) ) ) {
         return true;
     }
-    if( g->phasing_move( dest_loc ) ) {
+    if( you.is_avatar() && g->phasing_move( dest_loc ) ) {
         return true;
     }
     //TODO: use open_tile_activity_actor
@@ -644,6 +662,11 @@ bool avatar_action::move( avatar &you, map &m, const tripoint_rel_ms &d )
 }
 
 void avatar_action::swim( map &m, avatar &you, const tripoint_bub_ms &p )
+{
+    swim( m, *static_cast<Character *>( &you ), p );
+}
+
+void avatar_action::swim( map &m, Character &you, const tripoint_bub_ms &p )
 {
     map &here = get_map();
 
@@ -710,9 +733,13 @@ void avatar_action::swim( map &m, avatar &you, const tripoint_bub_ms &p )
     }
     tripoint_abs_ms old_abs_pos = you.pos_abs();
     you.setpos( m, p );
-    g->update_map( you );
+    if( you.is_avatar() ) {
+        g->update_map( *you.as_avatar() );
+    }
 
-    cata_event_dispatch::avatar_moves( old_abs_pos, you, m );
+    if( you.is_avatar() ) {
+        cata_event_dispatch::avatar_moves( old_abs_pos, *you.as_avatar(), m );
+    }
 
     if( m.veh_at( you.pos_bub() ).part_with_feature( VPFLAG_BOARDABLE, true ) ) {
         m.board_vehicle( you.pos_bub(), &you );
