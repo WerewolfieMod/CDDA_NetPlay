@@ -2782,6 +2782,7 @@ static void mp_draw_aim_panel()
 static int mp_native_sidebar_width();
 static bool mp_native_render_enabled();
 static void mp_native_request_ground_item_json( const tripoint_bub_ms &p );
+static void mp_native_request_vehicle_json( const tripoint_bub_ms &p );
 
 static void mp_draw_cursor_info( const snapshot &snap )
 {
@@ -2838,6 +2839,7 @@ static void mp_draw_cursor_info( const snapshot &snap )
     // DDA MP v4.0a-370: the look panel is the natural place to ask for the
     // full item tree; compact ground items would otherwise show no contents.
     if( mp_cursor == mp_cursor_mode::look ) {
+        mp_native_request_vehicle_json( lp );
         mp_native_request_ground_item_json( lp );
     }
     try {
@@ -6969,6 +6971,121 @@ static void mp_native_apply_item_json()
     }
 }
 
+/* DDA MP v4.0a-374: on-demand full vehicle objects for visible vehicles
+ * beyond the one under the avatar. They are attached to the mirror map as
+ * real vehicles, so native veh_at/look/examine can inspect them. */
+static std::map<tripoint_abs_sm, std::vector<vehicle *>> mp_extra_vehicles;
+static std::map<tripoint_abs_ms, std::chrono::steady_clock::time_point> mp_vehicle_json_requests;
+
+static void mp_clear_extra_vehicles()
+{
+    for( auto &kv : mp_extra_vehicles ) {
+        if( submap *sm = MAPBUFFER.lookup_submap( kv.first ) ) {
+            auto &vehs = sm->vehicles;
+            for( vehicle *v : kv.second ) {
+                vehs.erase( std::remove_if( vehs.begin(), vehs.end(),
+                [v]( const std::unique_ptr<vehicle> &p ) {
+                    return p.get() == v;
+                } ), vehs.end() );
+            }
+        }
+    }
+    mp_extra_vehicles.clear();
+    get_map().clear_vehicle_level_caches();
+}
+
+static void mp_attach_extra_vehicle( const tripoint_abs_ms &host_veh,
+                                     const tripoint_abs_ms &host_viewer,
+                                     const std::string &json )
+{
+    const tripoint_abs_ms mirror_abs =
+        get_avatar().pos_abs() + ( host_veh - host_viewer );
+    const tripoint_bub_ms target = get_map().get_bub( mirror_abs );
+    if( get_map().inbounds( target ) && get_map().veh_at( target ) ) {
+        return;  // already attached
+    }
+    const tripoint_abs_sm vsm = project_to<coords::sm>( mirror_abs );
+    const tripoint_abs_ms sm_abs = project_to<coords::ms>( vsm );
+    const point_sm_ms mirror_pos = rebase_sm( ( mirror_abs - sm_abs ).xy() );
+    try {
+        JsonValue jv = json_loader::from_string( json );
+        std::unique_ptr<vehicle> veh = std::make_unique<vehicle>( vproto_id() );
+        veh->deserialize( jv.get_object() );
+        veh->sm_pos = vsm;
+        veh->pos = mirror_pos;
+        submap *sm = MAPBUFFER.lookup_submap( vsm );
+        if( sm == nullptr ) {
+            static const ter_id t_open_air( "t_open_air" );
+            auto empty = std::make_unique<submap>();
+            for( int mx = 0; mx < SEEX; mx++ ) {
+                for( int my = 0; my < SEEY; my++ ) {
+                    empty->set_ter( point_sm_ms( mx, my ), t_open_air );
+                }
+            }
+            MAPBUFFER.add_submap( vsm, empty );
+            sm = MAPBUFFER.lookup_submap( vsm );
+        }
+        if( sm == nullptr ) {
+            return;
+        }
+        vehicle *ptr = veh.get();
+        sm->vehicles.push_back( std::move( veh ) );
+        mp_extra_vehicles[vsm].push_back( ptr );
+        get_map().clear_vehicle_level_caches();
+        get_map().add_vehicle_to_cache( ptr );
+        mp_inv_log( string_format(
+                        "vehicle json: parts=%d pos=%d,%d z%d",
+                        ptr->part_count(), mirror_abs.x(), mirror_abs.y(),
+                        mirror_abs.z() ) );
+    } catch( const std::exception &err ) {
+        mp_inv_log( std::string( "vehicle json error " ) + err.what() );
+    } catch( ... ) {
+        mp_inv_log( "vehicle json error unknown" );
+    }
+}
+
+static void mp_native_apply_vehicle_json_responses()
+{
+    tripoint_abs_ms veh;
+    tripoint_abs_ms viewer;
+    std::string json;
+    while( netplay::client_take_vehicle_json( veh, viewer, json ) ) {
+        mp_attach_extra_vehicle( veh, viewer, json );
+    }
+}
+
+static void mp_native_request_vehicle_json( const tripoint_bub_ms &p )
+{
+    map &here = get_map();
+    if( !here.inbounds( p ) || here.veh_at( p ) ) {
+        return;  // no part, or the full object is already attached
+    }
+    const tripoint_abs_ms ap = here.get_abs( p );
+    bool has_part = false;
+    for( const mp_cached_vpart &vp : mp_vparts_cache ) {
+        if( vp.pos == ap ) {
+            has_part = true;
+            break;
+        }
+    }
+    if( !has_part ) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto req = mp_vehicle_json_requests.find( ap );
+    if( req != mp_vehicle_json_requests.end() &&
+        now - req->second < std::chrono::seconds( 5 ) ) {
+        return;
+    }
+    mp_vehicle_json_requests[ap] = now;
+    const tripoint_bub_ms av = get_avatar().pos_bub();
+    netplay::client_send_intent( "vehicle_json", 0,
+                                 { p.x() - av.x(), p.y() - av.y(), p.z() - av.z() } );
+    if( netplay::mp_diag_enabled() ) {
+        mp_inv_log( string_format( "vehicle json request: %d,%d", p.x(), p.y() ) );
+    }
+}
+
 static void mp_native_apply_snapshot( const snapshot &snap )
 {
     const tripoint_abs_ms center_abs( snap.origin_x, snap.origin_y, snap.origin_z );
@@ -8275,6 +8392,8 @@ void run_view_loop()
     mp_full_item_json.clear();
     mp_ground_item_pos.clear();
     mp_item_json_requests.clear();
+    mp_vehicle_json_requests.clear();
+    mp_clear_extra_vehicles();
     mp_first_snapshot_revision = 0;
     mp_last_snapshot_revision = 0;
     mp_snapshot_revision_gaps = 0;
@@ -9105,9 +9224,10 @@ void run_view_loop()
                     mp_native_apply_avatar_json();
                 }
             }
-            // DDA MP v4.0a-369: apply on-demand full item JSON (contents/ammo)
+            // DDA MP v4.0a-369/374: apply on-demand full item/vehicle JSON
             // before the next UI/snapshot pass.
             mp_native_apply_item_json();
+            mp_native_apply_vehicle_json_responses();
             if( mp_native_render_enabled() ) {
                 mp_draw_native_sidebar_bg();
                 // DDA MP v4.0a-248: queue the tileset overlays before the UI
@@ -12328,6 +12448,75 @@ void run_view_loop()
                                                 mp_last_snapshot_revision,
                                                 mp_snapshot_revision_gaps, ok ? 1 : 0 ) );
                                 ++mp_rv_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "vehicle_mirror" ) {
+                        // DDA MP v4.0a-374: spawn a visible car, request its
+                        // full JSON on demand and verify a real vehicle object.
+                        static int mp_vm_phase = 0;
+                        static auto mp_vm_t0 = std::chrono::steady_clock::now();
+                        static int mp_vm_dx = 0;
+                        static int mp_vm_dy = 0;
+                        static int mp_vm_dz = 0;
+                        if( mp_vm_phase == 0 ) {
+                            mp_vm_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
+                            mp_inv_log( "test: vehicle mirror spawn" );
+                            ++mp_vm_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_vm_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_vm_t0 ).count();
+                            if( mp_vm_phase == 1 && mp_vm_ms > 3000 ) {
+                                const tripoint_abs_ms host_av(
+                                    snap.origin_x - snap.view_dx,
+                                    snap.origin_y - snap.view_dy, snap.origin_z );
+                                bool got = false;
+                                for( const snapshot::vehicle_part_frame &vp :
+                                     snap.vehicle_parts ) {
+                                    if( vp.memory ) {
+                                        continue;
+                                    }
+                                    mp_vm_dx = vp.ax - host_av.x();
+                                    mp_vm_dy = vp.ay - host_av.y();
+                                    mp_vm_dz = vp.az - host_av.z();
+                                    got = true;
+                                    break;
+                                }
+                                if( got ) {
+                                    netplay::client_send_intent(
+                                        "vehicle_json", 0,
+                                        { mp_vm_dx, mp_vm_dy, mp_vm_dz } );
+                                    mp_inv_log( string_format(
+                                                    "test: vehicle mirror request %d,%d,%d",
+                                                    mp_vm_dx, mp_vm_dy, mp_vm_dz ) );
+                                } else {
+                                    mp_inv_log( "test: vehicle mirror no vparts" );
+                                }
+                                ++mp_vm_phase;
+                                sent = false;
+                            } else if( mp_vm_phase == 2 && mp_vm_ms > 6000 ) {
+                                const tripoint_bub_ms p =
+                                    get_avatar().pos_bub() +
+                                    tripoint_rel_ms( mp_vm_dx, mp_vm_dy, mp_vm_dz );
+                                int parts = 0;
+                                bool found = false;
+                                if( get_map().inbounds( p ) ) {
+                                    if( const optional_vpart_position vp =
+                                            get_map().veh_at( p ) ) {
+                                        parts = vp->vehicle().part_count();
+                                        found = true;
+                                    }
+                                }
+                                const bool ok = found && parts > 0;
+                                mp_inv_log( string_format(
+                                                "test vehicle mirror pos=%d,%d parts=%d ok=%d",
+                                                p.x(), p.y(), parts, ok ? 1 : 0 ) );
+                                ++mp_vm_phase;
                                 sent = true;
                             } else {
                                 sent = false;

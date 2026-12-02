@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-373";
+static constexpr const char *NETPLAY_VERSION = "4.0a-374";
 
 std::string data_manifest_hash()
 {
@@ -429,6 +429,14 @@ struct netplay_state {
     /* DDA MP v4.0a-369: on-demand full item JSON responses. */
     std::mutex item_json_mutex;
     std::deque<std::pair<std::string, std::string>> item_json_queue;
+    /* DDA MP v4.0a-374: on-demand full vehicle JSON responses. */
+    struct vehicle_json_response {
+        tripoint_abs_ms veh = tripoint_abs_ms::zero;
+        tripoint_abs_ms viewer = tripoint_abs_ms::zero;
+        std::string json;
+    };
+    std::mutex vehicle_json_mutex;
+    std::deque<vehicle_json_response> vehicle_json_queue;
     /* DDA MP v4.0a-9: latest host-rendered sidebar cells. */
     std::mutex sidebar_mutex;
     sidebar_frame sidebar;
@@ -3981,6 +3989,31 @@ bool host_send_item_json_to_sid( int sid, const std::string &uid, const std::str
     return true;
 }
 
+bool host_send_vehicle_json_to_sid( int sid, const tripoint_abs_ms &veh,
+                                    const tripoint_abs_ms &viewer, const std::string &json )
+{
+    std::lock_guard<std::mutex> lk( state.sessions_mutex );
+    const auto it = state.id2sock.find( sid );
+    if( it == state.id2sock.end() ) {
+        return false;
+    }
+    std::vector<char> p;
+    put_i32( p, veh.x() );
+    put_i32( p, veh.y() );
+    put_i32( p, veh.z() );
+    put_i32( p, viewer.x() );
+    put_i32( p, viewer.y() );
+    put_i32( p, viewer.z() );
+    put_str( p, json );
+    if( !send_all( it->second, encode_frame( frame::VEHICLE_JSON, p ) ) ) {
+        close_socket( it->second );
+        state.id2sock.erase( it );
+        state.id2name.erase( sid );
+        return false;
+    }
+    return true;
+}
+
 bool host_pop_key( uint32_t &code ){    std::lock_guard<std::mutex> lk( state.keys_mutex );
     if( state.host_keys.empty() ) {
         return false;
@@ -4567,6 +4600,24 @@ static void client_run( socket_t sock )
                 std::lock_guard<std::mutex> lk( state.item_json_mutex );
                 state.item_json_queue.emplace_back( uid, json );
             }
+        } else if( op == frame::VEHICLE_JSON ) {
+            reader r;
+            r.data = payload.data();
+            r.size = payload.size();
+            internal::netplay_state::vehicle_json_response vr;
+            const int veh_x = r.get_i32();
+            const int veh_y = r.get_i32();
+            const int veh_z = r.get_i32();
+            const int view_x = r.get_i32();
+            const int view_y = r.get_i32();
+            const int view_z = r.get_i32();
+            vr.veh = tripoint_abs_ms( veh_x, veh_y, veh_z );
+            vr.viewer = tripoint_abs_ms( view_x, view_y, view_z );
+            vr.json = r.get_str();
+            if( r.ok && !vr.json.empty() ) {
+                std::lock_guard<std::mutex> lk( state.vehicle_json_mutex );
+                state.vehicle_json_queue.push_back( std::move( vr ) );
+            }
         } else if( op == frame::AIM_INFO ) {
             reader r;
             r.data = payload.data();
@@ -4951,6 +5002,10 @@ void client_disconnect()
         std::lock_guard<std::mutex> lk( state.item_json_mutex );
         state.item_json_queue.clear();
     }
+    {
+        std::lock_guard<std::mutex> lk( state.vehicle_json_mutex );
+        state.vehicle_json_queue.clear();
+    }
     state.stop_client();
 }
 
@@ -5139,6 +5194,20 @@ bool client_take_item_json( std::string &uid, std::string &json )
     uid = std::move( state.item_json_queue.front().first );
     json = std::move( state.item_json_queue.front().second );
     state.item_json_queue.pop_front();
+    return true;
+}
+
+bool client_take_vehicle_json( tripoint_abs_ms &veh, tripoint_abs_ms &viewer,
+                               std::string &json )
+{
+    std::lock_guard<std::mutex> lk( state.vehicle_json_mutex );
+    if( state.vehicle_json_queue.empty() ) {
+        return false;
+    }
+    veh = state.vehicle_json_queue.front().veh;
+    viewer = state.vehicle_json_queue.front().viewer;
+    json = std::move( state.vehicle_json_queue.front().json );
+    state.vehicle_json_queue.pop_front();
     return true;
 }
 

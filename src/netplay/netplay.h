@@ -138,6 +138,10 @@ enum class frame : int {
     /// DDA MP v4.0a-369: full item JSON requested on demand (contents/ammo
     /// are too large to stream for every ground item on every frame).
     ITEM_JSON = 51,         ///< host -> client: str uid, str json
+    /// DDA MP v4.0a-374: full vehicle JSON requested on demand for a visible
+    /// vehicle. Payload carries the vehicle anchor and the host viewer anchor
+    /// so the client can place it in its rebased mirror map.
+    VEHICLE_JSON = 52,      ///< host -> client: i32 ax,ay,az,vx,vy,vz, str json
 };
 
 /// One client intent: an action id plus action-specific integer arguments.
@@ -692,10 +696,16 @@ bool host_send_sheet_to_sid( int sid, const std::string &text );
 bool host_send_character_json_to_sid( int sid, const std::string &json );
 /// DDA MP v4.0a-369: send one ground item's full JSON (contents/ammo) on demand.
 bool host_send_item_json_to_sid( int sid, const std::string &uid, const std::string &json );
+/// DDA MP v4.0a-374: send one visible vehicle's full JSON on demand.
+bool host_send_vehicle_json_to_sid( int sid, const tripoint_abs_ms &veh,
+                                    const tripoint_abs_ms &viewer, const std::string &json );
 /// Latest serialized session avatar (client side).
 bool client_character_json( std::string &out );
 /// Take one on-demand item JSON response (uid + json), if any.
 bool client_take_item_json( std::string &uid, std::string &json );
+/// Take one on-demand vehicle JSON response, if any.
+bool client_take_vehicle_json( tripoint_abs_ms &veh, tripoint_abs_ms &viewer,
+                               std::string &json );
 /// DDA MP v4.0a-9: send the host-rendered sidebar (colour cells) to a session.
 bool host_send_sidebar_to_sid( int sid, const sidebar_frame &sb );
 /// DDA MP v4.0a-147: send the host's panel_manager layout (json) to a session.

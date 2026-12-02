@@ -12779,6 +12779,46 @@ static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_vehicle_json( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    tripoint_bub_ms p = av->pos_bub();
+    if( in.args.size() >= 3 ) {
+        p += tripoint_rel_ms( in.args[0], in.args[1], in.args[2] );
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    bool found = false;
+    std::string json;
+    tripoint_abs_ms veh_abs = tripoint_abs_ms::zero;
+    if( here.inbounds( p ) ) {
+        if( const optional_vpart_position vp = here.veh_at( p ) ) {
+            vehicle &veh = vp->vehicle();
+            std::ostringstream os;
+            JsonOut js( os );
+            veh.serialize( js );
+            json = os.str();
+            veh_abs = veh.pos_abs();
+            found = true;
+            netplay::host_send_vehicle_json_to_sid( in.sid, veh_abs, av->pos_abs(), json );
+        }
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "vehicle json sid=%d pos=%d,%d found=%d veh=%d,%d bytes=%zu\n",
+                      in.sid, p.x(), p.y(), found ? 1 : 0, veh_abs.x(), veh_abs.y(),
+                      json.size() );
+        std::fclose( f );
+    }
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -13966,6 +14006,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_item_state", mp_cmd_test_item_state );
         r.emplace( "test_item_contents", mp_cmd_test_item_contents );
         r.emplace( "item_json", mp_cmd_item_json );
+        r.emplace( "vehicle_json", mp_cmd_vehicle_json );
         r.emplace( "test_creature_state", mp_cmd_test_creature_state );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
