@@ -505,6 +505,13 @@ struct snapshot {
         /// the "!" revival badge): bit0 PULPED, bit1 FIELD_DRESS,
         /// bit2 FIELD_DRESS_FAILED, bit3 QUARTERED, bit4 SKINNED.
         uint8_t corpse_flags = 0;
+        /// DDA MP v4.0a-368: compact live state for the ground item mirror.
+        /// Contents are still not streamed (a container's full tree would be
+        /// too large per frame); charges/rot/active cover tools, food and
+        /// lit/active items used by the native item UI.
+        uint32_t charges = 0;
+        int32_t rot = 0;          // turns, item::get_rot()
+        uint8_t active = 0;       // item::active
     };
     struct item_tile {
         int index = 0;       // cell index in the frame: y * width + x

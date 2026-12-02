@@ -704,6 +704,11 @@ static void mine_tiles( snapshot &out, avatar &u, Character *viewer, map &here,
                                         d.corpse_flags |= 16;
                                     }
                                 }
+                                // DDA MP v4.0a-368: compact live state.
+                                d.charges = static_cast<uint32_t>(
+                                                std::max( 0, std::min( INT_MAX, gi.charges ) ) );
+                                d.rot = to_turns<int>( gi.get_rot() );
+                                d.active = gi.active ? 1 : 0;
                                 mp_it.items.push_back( std::move( d ) );
                             }
                             if( !mp_it.items.empty() ) {
@@ -12382,6 +12387,44 @@ static bool mp_cmd_test_frame_invalidate( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_item_state( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-368: one ground item with non-default charges/rot/active.
+    // The client mirror must reproduce them from the compact item descriptor.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    const tripoint_bub_ms p = av->pos_bub();
+    here.i_clear( p );
+    item it( itype_id( "mp_test_tool" ), calendar::turn );
+    it.charges = 42;
+    it.active = true;
+    it.set_rot( 1_hours );
+    here.add_item_or_charges( p, it, false );
+    for( const item &ground : here.i_at( p ) ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+            std::fprintf( f,
+                          "test item state host sid=%d pos=%d,%d type=%s charges=%d "
+                          "rot=%d active=%d\n",
+                          in.sid, p.x(), p.y(), ground.typeId().str().c_str(),
+                          ground.charges, to_turns<int>( ground.get_rot() ),
+                          ground.active ? 1 : 0 );
+            std::fclose( f );
+        }
+        break;
+    }
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -13566,6 +13609,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_body_verify", mp_cmd_test_body_verify );
         r.emplace( "test_multi_field", mp_cmd_test_multi_field );
         r.emplace( "test_frame_invalidate", mp_cmd_test_frame_invalidate );
+        r.emplace( "test_item_state", mp_cmd_test_item_state );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {

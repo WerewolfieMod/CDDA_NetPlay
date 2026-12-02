@@ -6981,6 +6981,9 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                             if( d.filthy ) {
                                 corpse.set_flag( flag_FILTHY );
                             }
+                            if( d.rot > 0 ) {
+                                corpse.set_rot( time_duration::from_turns( d.rot ) );
+                            }
                             here.add_item_or_charges( p, corpse, false );
                         }
                         continue;
@@ -6995,9 +6998,18 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                     if( !d.variant.empty() ) {
                         itm.set_itype_variant( d.variant );
                     }
-                    if( d.count > 1 && ( itm.count_by_charges() || itm.is_magazine() ||
-                                         itm.is_ammo() || itm.is_tool() ) ) {
+                    if( d.charges > 0 ) {
+                        itm.charges = static_cast<int>(
+                                          std::min<uint32_t>( d.charges, INT_MAX ) );
+                    } else if( d.count > 1 && ( itm.count_by_charges() || itm.is_magazine() ||
+                                                itm.is_ammo() || itm.is_tool() ) ) {
                         itm.charges = d.count;
+                    }
+                    if( d.rot > 0 ) {
+                        itm.set_rot( time_duration::from_turns( d.rot ) );
+                    }
+                    if( d.active ) {
+                        itm.active = true;
                     }
                     if( d.damage > 0 ) {
                         itm.set_damage( d.damage );
@@ -11598,6 +11610,54 @@ void run_view_loop()
                                                 items, fields, ok ? 1 : 0 ) );
                                 netplay::client_request_snapshot( 0, 0, 0 );
                                 ++mp_fi_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "item_state" ) {
+                        // DDA MP v4.0a-368: host places mp_test_tool with
+                        // charges=42, rot=1_hours, active=true on the avatar
+                        // tile; the mirror must reproduce the compact state.
+                        static int mp_is_phase = 0;
+                        static auto mp_is_t0 = std::chrono::steady_clock::now();
+                        if( mp_is_phase == 0 ) {
+                            mp_is_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_item_state", 0, {} );
+                            mp_inv_log( "test: item state request" );
+                            ++mp_is_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_is_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_is_t0 ).count();
+                            if( mp_is_phase == 1 && mp_is_ms > 3000 ) {
+                                const tripoint_bub_ms p = get_avatar().pos_bub();
+                                int charges = -1;
+                                int rot = -1;
+                                int active = -1;
+                                int count = 0;
+                                bool found = false;
+                                if( get_map().inbounds( p ) ) {
+                                    for( const item &it : get_map().i_at( p ) ) {
+                                        ++count;
+                                        if( it.typeId() == itype_id( "mp_test_tool" ) ) {
+                                            found = true;
+                                            charges = it.charges;
+                                            rot = to_turns<int>( it.get_rot() );
+                                            active = it.active ? 1 : 0;
+                                            break;
+                                        }
+                                    }
+                                }
+                                const bool ok = found && charges == 42 &&
+                                                rot == to_turns<int>( 1_hours ) && active == 1;
+                                mp_inv_log( string_format(
+                                                "test item state client count=%d found=%d "
+                                                "charges=%d rot=%d active=%d ok=%d",
+                                                count, found ? 1 : 0, charges, rot, active,
+                                                ok ? 1 : 0 ) );
+                                ++mp_is_phase;
                                 sent = true;
                             } else {
                                 sent = false;

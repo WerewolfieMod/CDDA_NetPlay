@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-367";
+static constexpr const char *NETPLAY_VERSION = "4.0a-368";
 
 std::string data_manifest_hash()
 {
@@ -2006,6 +2006,9 @@ static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
                 put_u32( p, static_cast<uint32_t>( std::max( 0, d.seed ) ) );
                 p.push_back( static_cast<char>( d.filthy ? 1 : 0 ) );
                 p.push_back( static_cast<char>( d.corpse_flags ) );
+                put_u32( p, d.charges );
+                put_i32( p, d.rot );
+                p.push_back( static_cast<char>( d.active ? 1 : 0 ) );
             }
         }
     }
@@ -4130,6 +4133,9 @@ static void client_run( socket_t sock )
                             d.seed = static_cast<int>( ir.get_u32() );
                             d.filthy = ir.get_u8() != 0;
                             d.corpse_flags = static_cast<uint8_t>( ir.get_u8() );
+                            d.charges = ir.get_u32();
+                            d.rot = ir.get_i32();
+                            d.active = ir.get_u8();
                             it.items.push_back( std::move( d ) );
                         }
                         snap.item_tiles.push_back( std::move( it ) );
