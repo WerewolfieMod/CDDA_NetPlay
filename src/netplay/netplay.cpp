@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-368";
+static constexpr const char *NETPLAY_VERSION = "4.0a-369";
 
 std::string data_manifest_hash()
 {
@@ -426,6 +426,9 @@ struct netplay_state {
     std::mutex char_json_mutex;
     std::string char_json;
     bool have_char_json = false;
+    /* DDA MP v4.0a-369: on-demand full item JSON responses. */
+    std::mutex item_json_mutex;
+    std::deque<std::pair<std::string, std::string>> item_json_queue;
     /* DDA MP v4.0a-9: latest host-rendered sidebar cells. */
     std::mutex sidebar_mutex;
     sidebar_frame sidebar;
@@ -2009,6 +2012,10 @@ static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
                 put_u32( p, d.charges );
                 put_i32( p, d.rot );
                 p.push_back( static_cast<char>( d.active ? 1 : 0 ) );
+                put_str8( p, d.uid );
+                put_str8( p, d.owner );
+                put_str8( p, d.ammo );
+                put_u32( p, d.ammo_remaining );
             }
         }
     }
@@ -3943,6 +3950,25 @@ bool host_send_character_json_to_sid( int sid, const std::string &json )
     return true;
 }
 
+bool host_send_item_json_to_sid( int sid, const std::string &uid, const std::string &json )
+{
+    std::lock_guard<std::mutex> lk( state.sessions_mutex );
+    const auto it = state.id2sock.find( sid );
+    if( it == state.id2sock.end() ) {
+        return false;
+    }
+    std::vector<char> p;
+    put_str( p, uid );
+    put_str( p, json );
+    if( !send_all( it->second, encode_frame( frame::ITEM_JSON, p ) ) ) {
+        close_socket( it->second );
+        state.id2sock.erase( it );
+        state.id2name.erase( sid );
+        return false;
+    }
+    return true;
+}
+
 bool host_pop_key( uint32_t &code ){    std::lock_guard<std::mutex> lk( state.keys_mutex );
     if( state.host_keys.empty() ) {
         return false;
@@ -4136,6 +4162,10 @@ static void client_run( socket_t sock )
                             d.charges = ir.get_u32();
                             d.rot = ir.get_i32();
                             d.active = ir.get_u8();
+                            d.uid = ir.get_str8();
+                            d.owner = ir.get_str8();
+                            d.ammo = ir.get_str8();
+                            d.ammo_remaining = ir.get_u32();
                             it.items.push_back( std::move( d ) );
                         }
                         snap.item_tiles.push_back( std::move( it ) );
@@ -4506,6 +4536,16 @@ static void client_run( socket_t sock )
                 std::lock_guard<std::mutex> lk( state.char_json_mutex );
                 state.char_json = text;
                 state.have_char_json = true;
+            }
+        } else if( op == frame::ITEM_JSON ) {
+            reader r;
+            r.data = payload.data();
+            r.size = payload.size();
+            const std::string uid = r.get_str();
+            const std::string json = r.get_str();
+            if( r.ok && !uid.empty() && !json.empty() ) {
+                std::lock_guard<std::mutex> lk( state.item_json_mutex );
+                state.item_json_queue.emplace_back( uid, json );
             }
         } else if( op == frame::AIM_INFO ) {
             reader r;
@@ -4887,6 +4927,10 @@ void client_disconnect()
         client_send_on( state.client_sock, frame::BYE, {} );
     }
     set_long_wait( false );
+    {
+        std::lock_guard<std::mutex> lk( state.item_json_mutex );
+        state.item_json_queue.clear();
+    }
     state.stop_client();
 }
 
@@ -5063,6 +5107,18 @@ bool client_character_json( std::string &out )
         return false;
     }
     out = state.char_json;
+    return true;
+}
+
+bool client_take_item_json( std::string &uid, std::string &json )
+{
+    std::lock_guard<std::mutex> lk( state.item_json_mutex );
+    if( state.item_json_queue.empty() ) {
+        return false;
+    }
+    uid = std::move( state.item_json_queue.front().first );
+    json = std::move( state.item_json_queue.front().second );
+    state.item_json_queue.pop_front();
     return true;
 }
 

@@ -135,6 +135,9 @@ enum class frame : int {
     /// The host runs it with the session avatar's own engine code; the old
     /// per-menu frames above are being folded into this channel.
     INTENT = 50,            ///< client -> host
+    /// DDA MP v4.0a-369: full item JSON requested on demand (contents/ammo
+    /// are too large to stream for every ground item on every frame).
+    ITEM_JSON = 51,         ///< host -> client: str uid, str json
 };
 
 /// One client intent: an action id plus action-specific integer arguments.
@@ -512,6 +515,13 @@ struct snapshot {
         uint32_t charges = 0;
         int32_t rot = 0;          // turns, item::get_rot()
         uint8_t active = 0;       // item::active
+        /// DDA MP v4.0a-369: stable identity, ownership and cheap ammo facts.
+        /// `uid` is item::uid(); the full contents (and exact ammo tree) come
+        /// on demand via ITEM_JSON.
+        std::string uid;
+        std::string owner;        // faction id, empty when unowned
+        std::string ammo;         // item::ammo_current(), empty when none
+        uint32_t ammo_remaining = 0;
     };
     struct item_tile {
         int index = 0;       // cell index in the frame: y * width + x
@@ -666,8 +676,12 @@ bool host_send_hover_to_sid( int sid, const std::string &text );
 bool host_send_sheet_to_sid( int sid, const std::string &text );
 /// DDA MP v4.0a-27: send the session avatar serialized as JSON.
 bool host_send_character_json_to_sid( int sid, const std::string &json );
+/// DDA MP v4.0a-369: send one ground item's full JSON (contents/ammo) on demand.
+bool host_send_item_json_to_sid( int sid, const std::string &uid, const std::string &json );
 /// Latest serialized session avatar (client side).
 bool client_character_json( std::string &out );
+/// Take one on-demand item JSON response (uid + json), if any.
+bool client_take_item_json( std::string &uid, std::string &json );
 /// DDA MP v4.0a-9: send the host-rendered sidebar (colour cells) to a session.
 bool host_send_sidebar_to_sid( int sid, const sidebar_frame &sb );
 /// DDA MP v4.0a-147: send the host's panel_manager layout (json) to a session.

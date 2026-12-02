@@ -6705,6 +6705,61 @@ struct mp_stream_frame_rect {
 };
 static mp_stream_frame_rect mp_stream_frame;
 
+/* DDA MP v4.0a-369: on-demand full item JSON, keyed by the host item uid.
+ * Ground items stay compact in the per-frame stream; when the native UI asks
+ * for one item, the full tree replaces the mirror copy and survives later
+ * snapshots until the item leaves the interest frame. */
+static std::map<std::string, std::string> mp_full_item_json;
+static std::map<std::string, tripoint_abs_ms> mp_ground_item_pos;
+
+static void mp_native_replace_ground_item( const std::string &uid,
+        const std::string &json )
+{
+    const auto pos_it = mp_ground_item_pos.find( uid );
+    if( pos_it == mp_ground_item_pos.end() ) {
+        return;  // not in the current frame; the next snapshot will use the cache
+    }
+    map &here = get_map();
+    const tripoint_bub_ms p = here.get_bub( pos_it->second );
+    if( !here.inbounds( p ) ) {
+        return;
+    }
+    auto stack = here.i_at( p );
+    for( auto it = stack.begin(); it != stack.end(); ++it ) {
+        if( it->get_var( "mp_ground_uid", std::string() ) != uid ) {
+            continue;
+        }
+        item fresh( it->typeId(), calendar::turn );
+        try {
+            JsonValue jv = json_loader::from_string( json );
+            fresh.deserialize( jv.get_object() );
+        } catch( ... ) {
+            return;
+        }
+        fresh.set_var( "mp_ground_uid", uid );
+        stack.erase( it );
+        stack.insert( here, fresh );
+        return;
+    }
+}
+
+static void mp_native_apply_item_json()
+{
+    std::string uid;
+    std::string json;
+    while( netplay::client_take_item_json( uid, json ) ) {
+        if( uid.empty() || json.empty() ) {
+            continue;
+        }
+        mp_full_item_json[uid] = json;
+        mp_native_replace_ground_item( uid, json );
+        if( netplay::mp_diag_enabled() ) {
+            mp_inv_log( string_format( "item json: uid=%s bytes=%d",
+                                       uid.c_str(), static_cast<int>( json.size() ) ) );
+        }
+    }
+}
+
 static void mp_native_apply_snapshot( const snapshot &snap )
 {
     const tripoint_abs_ms center_abs( snap.origin_x, snap.origin_y, snap.origin_z );
@@ -6848,6 +6903,7 @@ static void mp_native_apply_snapshot( const snapshot &snap )
     for( const snapshot::field_tile &ft : snap.field_tiles ) {
         mp_fields_by_tile[ft.index] = &ft;
     }
+    mp_ground_item_pos.clear();
     const std::vector<mp_cached_vpart> mp_vparts_prev = mp_vparts_cache;
     const bool mp_vparts_prev_same_view = mp_vparts_have_origin && snap.has_origin &&
                                           mp_vparts_ox == snap.origin_x &&
@@ -6984,6 +7040,13 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                             if( d.rot > 0 ) {
                                 corpse.set_rot( time_duration::from_turns( d.rot ) );
                             }
+                            if( !d.uid.empty() ) {
+                                corpse.set_var( "mp_ground_uid", d.uid );
+                                mp_ground_item_pos[d.uid] = ap;
+                            }
+                            if( !d.owner.empty() && faction_id( d.owner ).is_valid() ) {
+                                corpse.set_owner( faction_id( d.owner ) );
+                            }
                             here.add_item_or_charges( p, corpse, false );
                         }
                         continue;
@@ -6992,17 +7055,33 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                         continue;
                     }
                     item itm( itype_id( d.type ), calendar::turn );
-                    if( d.seed != 0 ) {
-                        itm.seed = d.seed;
+                    bool mp_full_loaded = false;
+                    if( !d.uid.empty() ) {
+                        const auto mp_full_it = mp_full_item_json.find( d.uid );
+                        if( mp_full_it != mp_full_item_json.end() ) {
+                            try {
+                                JsonValue jv = json_loader::from_string( mp_full_it->second );
+                                itm.deserialize( jv.get_object() );
+                                mp_full_loaded = true;
+                            } catch( ... ) {
+                                // Malformed cached JSON: fall back to compact.
+                            }
+                        }
                     }
-                    if( !d.variant.empty() ) {
-                        itm.set_itype_variant( d.variant );
+                    if( !mp_full_loaded ) {
+                        if( d.seed != 0 ) {
+                            itm.seed = d.seed;
+                        }
+                        if( !d.variant.empty() ) {
+                            itm.set_itype_variant( d.variant );
+                        }
                     }
                     if( d.charges > 0 ) {
                         itm.charges = static_cast<int>(
                                           std::min<uint32_t>( d.charges, INT_MAX ) );
-                    } else if( d.count > 1 && ( itm.count_by_charges() || itm.is_magazine() ||
-                                                itm.is_ammo() || itm.is_tool() ) ) {
+                    } else if( !mp_full_loaded && d.count > 1 &&
+                               ( itm.count_by_charges() || itm.is_magazine() ||
+                                 itm.is_ammo() || itm.is_tool() ) ) {
                         itm.charges = d.count;
                     }
                     if( d.rot > 0 ) {
@@ -7016,6 +7095,20 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                     }
                     if( d.filthy ) {
                         itm.set_flag( flag_FILTHY );
+                    }
+                    if( !d.uid.empty() ) {
+                        itm.set_var( "mp_ground_uid", d.uid );
+                        mp_ground_item_pos[d.uid] = ap;
+                    }
+                    if( !d.owner.empty() && faction_id( d.owner ).is_valid() ) {
+                        itm.set_owner( faction_id( d.owner ) );
+                    }
+                    if( !d.ammo.empty() ) {
+                        itm.set_var( "mp_ammo", d.ammo );
+                    }
+                    if( d.ammo_remaining > 0 ) {
+                        itm.set_var( "mp_ammo_remaining",
+                                     std::to_string( d.ammo_remaining ) );
                     }
                     here.add_item_or_charges( p, itm, false );
                 }
@@ -7177,6 +7270,16 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                                    here.ter( center ).id().str().c_str(),
                                    here.furn( center ).id().str().c_str(),
                                    static_cast<int>( here.i_at( center ).size() ) ) );
+    }
+    // DDA MP v4.0a-369: keep full JSON only for items still in the frame.
+    // The mirror drops items on frame movement, so stale contents must not
+    // resurrect an item that is no longer visible.
+    for( auto it = mp_full_item_json.begin(); it != mp_full_item_json.end(); ) {
+        if( mp_ground_item_pos.find( it->first ) == mp_ground_item_pos.end() ) {
+            it = mp_full_item_json.erase( it );
+        } else {
+            ++it;
+        }
     }
     mp_stream_frame.valid = true;
     mp_stream_frame.x = mp_frame_x;
@@ -7910,6 +8013,10 @@ void client_pump_prompt()
 
 void run_view_loop()
 {
+    // DDA MP v4.0a-369: a fresh connection must not reuse on-demand item JSON
+    // from a previous world/session (uid values can coincide).
+    mp_full_item_json.clear();
+    mp_ground_item_pos.clear();
 #if defined(TILES)    // Diagnostics trace for the tileset replay renderer. Written next to the
     // exe when the game is launched without a changed working dir.
     static auto mp_tlog = []( const std::string & msg ) {
@@ -8737,6 +8844,9 @@ void run_view_loop()
                     mp_native_apply_avatar_json();
                 }
             }
+            // DDA MP v4.0a-369: apply on-demand full item JSON (contents/ammo)
+            // before the next UI/snapshot pass.
+            mp_native_apply_item_json();
             if( mp_native_render_enabled() ) {
                 mp_draw_native_sidebar_bg();
                 // DDA MP v4.0a-248: queue the tileset overlays before the UI
@@ -11658,6 +11768,87 @@ void run_view_loop()
                                                 count, found ? 1 : 0, charges, rot, active,
                                                 ok ? 1 : 0 ) );
                                 ++mp_is_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "item_contents" ) {
+                        // DDA MP v4.0a-369: compact metadata first, then the
+                        // on-demand full item JSON with the magazine contents.
+                        static int mp_ic_phase = 0;
+                        static auto mp_ic_t0 = std::chrono::steady_clock::now();
+                        static std::string mp_ic_uid;
+                        if( mp_ic_phase == 0 ) {
+                            mp_ic_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_item_contents", 0, {} );
+                            mp_inv_log( "test: item contents setup" );
+                            ++mp_ic_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_ic_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_ic_t0 ).count();
+                            if( mp_ic_phase == 1 && mp_ic_ms > 3000 ) {
+                                const tripoint_bub_ms p = get_avatar().pos_bub();
+                                std::string uid;
+                                std::string ammo;
+                                std::string remaining;
+                                int contents = -1;
+                                if( get_map().inbounds( p ) ) {
+                                    for( const item &it : get_map().i_at( p ) ) {
+                                        uid = it.get_var( "mp_ground_uid", std::string() );
+                                        if( uid.empty() ) {
+                                            continue;
+                                        }
+                                        ammo = it.get_var( "mp_ammo", std::string() );
+                                        remaining = it.get_var( "mp_ammo_remaining", std::string() );
+                                        contents = static_cast<int>( it.get_contents().size() );
+                                        break;
+                                    }
+                                }
+                                mp_ic_uid = uid;
+                                mp_inv_log( string_format(
+                                                "test item contents compact uid=%s ammo=%s "
+                                                "remaining=%s contents=%d",
+                                                uid.c_str(), ammo.c_str(), remaining.c_str(),
+                                                contents ) );
+                                if( !uid.empty() ) {
+                                    netplay::client_send_intent( "item_json", 0, {}, uid );
+                                }
+                                ++mp_ic_phase;
+                                sent = false;
+                            } else if( mp_ic_phase == 2 && mp_ic_ms > 6000 ) {
+                                const tripoint_bub_ms p = get_avatar().pos_bub();
+                                std::string uid;
+                                std::string owner;
+                                std::string ammo;
+                                int remaining = -1;
+                                int contents = -1;
+                                if( get_map().inbounds( p ) ) {
+                                    for( const item &it : get_map().i_at( p ) ) {
+                                        if( it.get_var( "mp_ground_uid", std::string() ) !=
+                                            mp_ic_uid ) {
+                                            continue;
+                                        }
+                                        uid = mp_ic_uid;
+                                        owner = it.get_owner().str();
+                                        ammo = it.ammo_current().str();
+                                        remaining = it.ammo_remaining();
+                                        contents = static_cast<int>( it.get_contents().size() );
+                                        break;
+                                    }
+                                }
+                                const bool ok = !uid.empty() &&
+                                                owner == "your_followers" &&
+                                                ammo == "556" && remaining == 7 &&
+                                                contents > 0;
+                                mp_inv_log( string_format(
+                                                "test item contents full uid=%s owner=%s "
+                                                "ammo=%s remaining=%d contents=%d ok=%d",
+                                                uid.c_str(), owner.c_str(), ammo.c_str(),
+                                                remaining, contents, ok ? 1 : 0 ) );
+                                ++mp_ic_phase;
                                 sent = true;
                             } else {
                                 sent = false;

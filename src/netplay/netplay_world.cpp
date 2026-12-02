@@ -709,6 +709,15 @@ static void mine_tiles( snapshot &out, avatar &u, Character *viewer, map &here,
                                                 std::max( 0, std::min( INT_MAX, gi.charges ) ) );
                                 d.rot = to_turns<int>( gi.get_rot() );
                                 d.active = gi.active ? 1 : 0;
+                                d.uid = std::to_string( gi.uid().get_value() );
+                                if( !gi.get_owner().is_null() ) {
+                                    d.owner = gi.get_owner().str();
+                                }
+                                if( !gi.ammo_current().is_null() ) {
+                                    d.ammo = gi.ammo_current().str();
+                                    d.ammo_remaining = static_cast<uint32_t>(
+                                                           std::max( 0, gi.ammo_remaining() ) );
+                                }
                                 mp_it.items.push_back( std::move( d ) );
                             }
                             if( !mp_it.items.empty() ) {
@@ -12425,6 +12434,98 @@ static bool mp_cmd_test_item_state( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_item_contents( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-369: a magazine with real contents/ammo and an owner.
+    // The compact descriptor carries uid/owner/ammo; the full tree comes on
+    // demand through the ITEM_JSON frame.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    const tripoint_bub_ms p = av->pos_bub();
+    here.i_clear( p );
+    item mag( itype_id( "stanag10" ), calendar::turn );
+    mag.ammo_set( itype_id( "556" ), 7 );
+    mag.set_owner( faction_id( "your_followers" ) );
+    here.add_item_or_charges( p, mag, false );
+    for( const item &ground : here.i_at( p ) ) {
+        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+            std::fprintf( f,
+                          "test item contents host sid=%d pos=%d,%d uid=%lld owner=%s "
+                          "ammo=%s remaining=%d contents=%zu\n",
+                          in.sid, p.x(), p.y(),
+                          static_cast<long long>( ground.uid().get_value() ),
+                          ground.get_owner().str().c_str(),
+                          ground.ammo_current().str().c_str(),
+                          ground.ammo_remaining(),
+                          static_cast<size_t>( ground.get_contents().size() ) );
+            std::fclose( f );
+        }
+        break;
+    }
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
+static bool mp_cmd_item_json( const netplay::intent_request &in )
+{
+    int64_t want = 0;
+    try {
+        want = std::stoll( in.data );
+    } catch( ... ) {
+        return true;
+    }
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || want <= 0 ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    const tripoint_bub_ms center = av->pos_bub();
+    constexpr int radius = 30;
+    bool found = false;
+    std::string json;
+    for( int dy = -radius; dy <= radius && !found; ++dy ) {
+        for( int dx = -radius; dx <= radius && !found; ++dx ) {
+            const tripoint_bub_ms p = center + tripoint_rel_ms( dx, dy, 0 );
+            if( !here.inbounds( p ) ) {
+                continue;
+            }
+            for( const item &it : here.i_at( p ) ) {
+                if( it.uid().get_value() != want ) {
+                    continue;
+                }
+                std::ostringstream os;
+                JsonOut js( os );
+                it.serialize( js );
+                json = os.str();
+                found = true;
+                break;
+            }
+        }
+    }
+    if( found ) {
+        netplay::host_send_item_json_to_sid( in.sid, std::to_string( want ), json );
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "item json sid=%d uid=%lld found=%d bytes=%zu\n",
+                      in.sid, static_cast<long long>( want ), found ? 1 : 0, json.size() );
+        std::fclose( f );
+    }
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -13610,6 +13711,8 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_multi_field", mp_cmd_test_multi_field );
         r.emplace( "test_frame_invalidate", mp_cmd_test_frame_invalidate );
         r.emplace( "test_item_state", mp_cmd_test_item_state );
+        r.emplace( "test_item_contents", mp_cmd_test_item_contents );
+        r.emplace( "item_json", mp_cmd_item_json );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {
