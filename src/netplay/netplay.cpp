@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-371";
+static constexpr const char *NETPLAY_VERSION = "4.0a-372";
 
 std::string data_manifest_hash()
 {
@@ -1950,6 +1950,8 @@ static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
     // DDA MP v4.2: host clock/weather for the client's native renderer.
     p.push_back( static_cast<char>( snap.has_time ? 1 : 0 ) );
     put_i32( p, snap.turn );
+    put_u32( p, static_cast<uint32_t>( snap.mirror_hash & 0xFFFFFFFFu ) );
+    put_u32( p, static_cast<uint32_t>( snap.mirror_hash >> 32 ) );
     put_str32( p, snap.weather );
     put_str32( p, snap.vehicle_json );
     put_i32( p, snap.veh_ax );
@@ -4036,6 +4038,9 @@ static void client_run( socket_t sock )
             snap.status_line = r.get_str32();
             snap.has_time = r.get_u8() != 0;
             snap.turn = r.get_i32();
+            const uint64_t mp_hash_low = r.get_u32();
+            const uint64_t mp_hash_high = r.get_u32();
+            snap.mirror_hash = mp_hash_low | ( mp_hash_high << 32 );
             snap.weather = r.get_str32();
             snap.vehicle_json = r.get_str32();
             snap.veh_ax = r.get_i32();

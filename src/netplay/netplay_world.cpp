@@ -1201,6 +1201,114 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
     }
 }
 
+/* DDA MP v4.0a-372: canonical checksum of the visible mirror frame. The
+ * client recomputes the same hash from its applied map; a mismatch means the
+ * mirror lost/altered terrain, furniture, traps, fields or ground items. */
+static void mp_hash_bytes( uint64_t &h, const void *data, size_t n )
+{
+    const unsigned char *p = static_cast<const unsigned char *>( data );
+    for( size_t i = 0; i < n; ++i ) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+}
+
+static void mp_hash_str( uint64_t &h, const std::string &s )
+{
+    mp_hash_bytes( h, s.data(), s.size() );
+    h ^= 0x1f;
+    h *= 1099511628211ULL;
+}
+
+static void mp_hash_u64( uint64_t &h, uint64_t v )
+{
+    for( int i = 0; i < 8; ++i ) {
+        h ^= static_cast<unsigned char>( ( v >> ( i * 8 ) ) & 0xFF );
+        h *= 1099511628211ULL;
+    }
+}
+
+static bool mp_hash_cell_visible( const tile_cell &t )
+{
+    const int ll = static_cast<int>( t.light );
+    return ll != static_cast<int>( lit_level::BLANK ) &&
+           ll != static_cast<int>( lit_level::DARK ) &&
+           ll != static_cast<int>( lit_level::MEMORIZED );
+}
+
+static std::string mp_hash_item_key( const snapshot::item_desc &d )
+{
+    return string_format( "%s|%d|%d|%u|%d|%d|%s",
+                          d.type.c_str(), d.count, d.damage, d.charges,
+                          d.rot, d.active ? 1 : 0, d.uid.c_str() );
+}
+
+static std::string mp_hash_field_key( const snapshot::field_desc &d )
+{
+    return string_format( "%s|%d", d.type.c_str(), static_cast<int>( d.intensity ) );
+}
+
+static uint64_t mp_compute_snapshot_mirror_hash( const snapshot &snap )
+{
+    if( snap.width <= 0 || snap.height <= 0 ||
+        snap.tiles.size() != static_cast<size_t>( snap.width ) * snap.height ) {
+        return 0;
+    }
+    std::map<int, std::vector<std::string>> fields_by_cell;
+    for( const snapshot::field_tile &ft : snap.field_tiles ) {
+        auto &vec = fields_by_cell[ft.index];
+        for( const snapshot::field_desc &fd : ft.fields ) {
+            vec.push_back( mp_hash_field_key( fd ) );
+        }
+    }
+    std::map<int, std::vector<std::string>> items_by_cell;
+    for( const snapshot::item_tile &it : snap.item_tiles ) {
+        auto &vec = items_by_cell[it.index];
+        for( const snapshot::item_desc &d : it.items ) {
+            vec.push_back( mp_hash_item_key( d ) );
+        }
+    }
+    for( auto &kv : fields_by_cell ) {
+        std::sort( kv.second.begin(), kv.second.end() );
+    }
+    for( auto &kv : items_by_cell ) {
+        std::sort( kv.second.begin(), kv.second.end() );
+    }
+    uint64_t h = 1469598103934665603ULL;
+    mp_hash_u64( h, static_cast<uint64_t>( snap.origin_x ) );
+    mp_hash_u64( h, static_cast<uint64_t>( snap.origin_y ) );
+    mp_hash_u64( h, static_cast<uint64_t>( snap.origin_z ) );
+    for( int i = 0; i < snap.width * snap.height; ++i ) {
+        const tile_cell &t = snap.tiles[static_cast<size_t>( i )];
+        if( !mp_hash_cell_visible( t ) ) {
+            continue;
+        }
+        mp_hash_u64( h, static_cast<uint64_t>( i ) );
+        mp_hash_str( h, t.ter );
+        std::string furn = t.furn;
+        if( furn.rfind( "vp_", 0 ) == 0 ) {
+            furn.clear();  // vehicle parts are not mirrored as furniture
+        }
+        mp_hash_str( h, furn );
+        mp_hash_str( h, t.trap );
+        mp_hash_str( h, t.vpart );
+        const auto fit = fields_by_cell.find( i );
+        if( fit != fields_by_cell.end() ) {
+            for( const std::string &key : fit->second ) {
+                mp_hash_str( h, key );
+            }
+        }
+        const auto iit = items_by_cell.find( i );
+        if( iit != items_by_cell.end() ) {
+            for( const std::string &key : iit->second ) {
+                mp_hash_str( h, key );
+            }
+        }
+        mp_hash_u64( h, 0xFFFFFFFFu );
+    }
+    return h;
+}
+
 /* DDA MP v4.0a-2: one snapshot per client session, centered on that
  * client's own avatar (the host player's view when the session has no
  * bound avatar). The frame is always FRAMEW*FRAMEH around the center, so
@@ -1627,6 +1735,7 @@ static void av_send_session_picture( int sid, const tripoint_bub_ms &center_in,
     snap.view_dy = view_dy;
     const auto mp_build_t0 = std::chrono::steady_clock::now();
     build_host_snapshot( snap, center, viewer );
+    snap.mirror_hash = mp_compute_snapshot_mirror_hash( snap );
     if( mp_look_view ) {
         // The host hides the driving direction cursor while looking around;
         // the streamed offsets are relative to the avatar and would otherwise

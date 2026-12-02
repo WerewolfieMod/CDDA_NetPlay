@@ -426,6 +426,10 @@ struct snapshot {
     /// lighting/panels read the same time as the host.
     bool has_time = false;
     int turn = 0;
+    /// DDA MP v4.0a-372: authoritative checksum of the visible mirror frame
+    /// (terrain/furniture/trap/fields/ground items). The client recomputes it
+    /// after applying the snapshot; a mismatch is a mirror desync.
+    uint64_t mirror_hash = 0;
     std::string weather;
     /// FacingDirection of the session avatar (the frame's viewer), streamed
     /// because Character::store/load does not carry `facing`.

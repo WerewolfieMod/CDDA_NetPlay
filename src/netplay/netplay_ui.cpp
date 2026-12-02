@@ -6720,6 +6720,121 @@ static std::map<std::string, tripoint_abs_ms> mp_ground_item_pos;
 /* One request per uid per few seconds; the look cursor is redrawn every frame. */
 static std::map<std::string, std::chrono::steady_clock::time_point> mp_item_json_requests;
 
+/* DDA MP v4.0a-372: mirror checksum state for the desync test/UI. */
+static uint64_t mp_last_mirror_hash_host = 0;
+static uint64_t mp_last_mirror_hash_client = 0;
+static bool mp_last_mirror_hash_ok = false;
+static int mp_mirror_hash_logs = 0;
+
+static void mp_mirror_hash_bytes( uint64_t &h, const void *data, size_t n )
+{
+    const unsigned char *p = static_cast<const unsigned char *>( data );
+    for( size_t i = 0; i < n; ++i ) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+}
+
+static void mp_mirror_hash_str( uint64_t &h, const std::string &s )
+{
+    mp_mirror_hash_bytes( h, s.data(), s.size() );
+    h ^= 0x1f;
+    h *= 1099511628211ULL;
+}
+
+static void mp_mirror_hash_u64( uint64_t &h, uint64_t v )
+{
+    for( int i = 0; i < 8; ++i ) {
+        h ^= static_cast<unsigned char>( ( v >> ( i * 8 ) ) & 0xFF );
+        h *= 1099511628211ULL;
+    }
+}
+
+static bool mp_mirror_hash_cell_visible( const tile_cell &t )
+{
+    const int ll = static_cast<int>( t.light );
+    return ll != static_cast<int>( lit_level::BLANK ) &&
+           ll != static_cast<int>( lit_level::DARK ) &&
+           ll != static_cast<int>( lit_level::MEMORIZED );
+}
+
+static std::string mp_mirror_hash_item_key( const item &it )
+{
+    return string_format( "%s|%d|%d|%d|%d|%d|%s",
+                          it.typeId().str().c_str(), it.count(), it.damage(),
+                          it.charges, to_turns<int>( it.get_rot() ),
+                          it.active ? 1 : 0,
+                          it.get_var( "mp_ground_uid", std::string() ).c_str() );
+}
+
+static std::string mp_mirror_hash_field_key( const field_entry &fe )
+{
+    return string_format( "%s|%d", fe.get_field_type().id().str().c_str(),
+                          fe.get_field_intensity() );
+}
+
+static uint64_t mp_compute_mirror_hash( const snapshot &snap,
+                                        const tripoint_bub_ms &center )
+{
+    if( snap.width <= 0 || snap.height <= 0 ||
+        snap.tiles.size() != static_cast<size_t>( snap.width ) * snap.height ) {
+        return 0;
+    }
+    map &here = get_map();
+    uint64_t h = 1469598103934665603ULL;
+    mp_mirror_hash_u64( h, static_cast<uint64_t>( snap.origin_x ) );
+    mp_mirror_hash_u64( h, static_cast<uint64_t>( snap.origin_y ) );
+    mp_mirror_hash_u64( h, static_cast<uint64_t>( snap.origin_z ) );
+    for( int y = 0; y < snap.height; ++y ) {
+        for( int x = 0; x < snap.width; ++x ) {
+            const int i = y * snap.width + x;
+            const tile_cell &t = snap.tiles[static_cast<size_t>( i )];
+            if( !mp_mirror_hash_cell_visible( t ) ) {
+                continue;
+            }
+            mp_mirror_hash_u64( h, static_cast<uint64_t>( i ) );
+            const tripoint_bub_ms p = center + tripoint_rel_ms( x - snap.width / 2,
+                                       y - snap.height / 2, 0 );
+            const bool inbounds = here.inbounds( p );
+            mp_mirror_hash_str( h, inbounds ? here.ter( p ).id().str() : std::string() );
+            std::string furn;
+            if( inbounds ) {
+                furn = here.furn( p ).id().str();
+                if( furn == "f_null" ) {
+                    furn.clear();
+                }
+            }
+            mp_mirror_hash_str( h, furn );
+            // Traps are cleared/applied by the same snapshot; use the streamed
+            // id here so the checksum does not depend on the trap class layout.
+            mp_mirror_hash_str( h, t.trap );
+            mp_mirror_hash_str( h, t.vpart );
+            if( inbounds ) {
+                std::vector<std::string> fields;
+                for( const auto &fe : here.field_at( p ) ) {
+                    if( fe.second.is_field_alive() ) {
+                        fields.push_back( mp_mirror_hash_field_key( fe.second ) );
+                    }
+                }
+                std::sort( fields.begin(), fields.end() );
+                for( const std::string &key : fields ) {
+                    mp_mirror_hash_str( h, key );
+                }
+                std::vector<std::string> items;
+                for( const item &it : here.i_at( p ) ) {
+                    items.push_back( mp_mirror_hash_item_key( it ) );
+                }
+                std::sort( items.begin(), items.end() );
+                for( const std::string &key : items ) {
+                    mp_mirror_hash_str( h, key );
+                }
+            }
+            mp_mirror_hash_u64( h, 0xFFFFFFFFu );
+        }
+    }
+    return h;
+}
+
 static void mp_native_request_ground_item_json( const tripoint_bub_ms &p )
 {
     map &here = get_map();
@@ -7303,6 +7418,30 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                                    here.ter( center ).id().str().c_str(),
                                    here.furn( center ).id().str().c_str(),
                                    static_cast<int>( here.i_at( center ).size() ) ) );
+    }
+    // DDA MP v4.0a-372: verify the applied mirror against the host checksum.
+    mp_last_mirror_hash_host = snap.mirror_hash;
+    mp_last_mirror_hash_client = mp_compute_mirror_hash( snap, center );
+    mp_last_mirror_hash_ok = snap.mirror_hash == 0 ||
+                             mp_last_mirror_hash_host == mp_last_mirror_hash_client;
+    if( snap.mirror_hash != 0 && ( !mp_last_mirror_hash_ok ||
+                                   mp_mirror_hash_logs < 3 ) ) {
+        ++mp_mirror_hash_logs;
+        mp_inv_log( string_format(
+                        "mirror hash host=%llx client=%llx ok=%d",
+                        static_cast<unsigned long long>( mp_last_mirror_hash_host ),
+                        static_cast<unsigned long long>( mp_last_mirror_hash_client ),
+                        mp_last_mirror_hash_ok ? 1 : 0 ) );
+    }
+    if( snap.mirror_hash != 0 && !mp_last_mirror_hash_ok ) {
+        static auto mp_last_resync = std::chrono::steady_clock::now() -
+                                     std::chrono::seconds( 10 );
+        const auto now = std::chrono::steady_clock::now();
+        if( now - mp_last_resync > std::chrono::seconds( 5 ) ) {
+            mp_last_resync = now;
+            mp_inv_log( "mirror hash: requesting full resync" );
+            netplay::client_request_snapshot();
+        }
     }
     // DDA MP v4.0a-369: keep full JSON only for items still in the frame.
     // The mirror drops items on frame movement, so stale contents must not
@@ -12036,6 +12175,37 @@ void run_view_loop()
                                                 npc_stun, npc_wield.c_str(), npc_worn,
                                                 npc_att, list_mon, list_npc, ok ? 1 : 0 ) );
                                 ++mp_cs_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "mirror_hash" ) {
+                        // DDA MP v4.0a-372: force a field-bearing frame, then
+                        // compare the host checksum with the applied mirror.
+                        static int mp_mh_phase = 0;
+                        static auto mp_mh_t0 = std::chrono::steady_clock::now();
+                        if( mp_mh_phase == 0 ) {
+                            mp_mh_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_multi_field", 0, {} );
+                            mp_inv_log( "test: mirror hash request" );
+                            ++mp_mh_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_mh_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_mh_t0 ).count();
+                            if( mp_mh_phase == 1 && mp_mh_ms > 3000 ) {
+                                const bool ok = mp_last_mirror_hash_host != 0 &&
+                                                mp_last_mirror_hash_ok;
+                                mp_inv_log( string_format(
+                                                "test mirror hash host=%llx client=%llx ok=%d",
+                                                static_cast<unsigned long long>(
+                                                    mp_last_mirror_hash_host ),
+                                                static_cast<unsigned long long>(
+                                                    mp_last_mirror_hash_client ),
+                                                ok ? 1 : 0 ) );
+                                ++mp_mh_phase;
                                 sent = true;
                             } else {
                                 sent = false;
