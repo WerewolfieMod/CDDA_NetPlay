@@ -6678,6 +6678,8 @@ static void mp_native_apply_minimap_visibility()
  * can inspect parts, cargo and tools with the same engine code as SP. */
 static tripoint_abs_sm mp_mirror_vehicle_sm;
 
+static void mp_drop_extras_overlapping( const vehicle &primary );
+
 static void mp_clear_mirror_vehicle()
 {
     if( mp_mirror_vehicle == nullptr ) {
@@ -6754,6 +6756,7 @@ static void mp_native_apply_vehicle_json( const snapshot &snap )
             mp_applied_vehicle_json = snap.vehicle_json;
             get_map().clear_vehicle_level_caches();
             get_map().add_vehicle_to_cache( mp_mirror_vehicle );
+            mp_drop_extras_overlapping( *mp_mirror_vehicle );
             mp_inv_log( string_format(
                             "vehicle: mirror applied parts=%d pos=%d,%d z%d veh_at=%d p0=%d,%d",
                             mp_mirror_vehicle->part_count(),
@@ -6773,6 +6776,7 @@ static void mp_native_apply_vehicle_json( const snapshot &snap )
         mp_mirror_vehicle->pos = mirror_pos;
         get_map().clear_vehicle_level_caches();
         get_map().add_vehicle_to_cache( mp_mirror_vehicle );
+        mp_drop_extras_overlapping( *mp_mirror_vehicle );
     }
 }
 
@@ -7052,6 +7056,9 @@ static void mp_native_apply_item_json()
  * beyond the one under the avatar. They are attached to the mirror map as
  * real vehicles, so native veh_at/look/examine can inspect them. */
 static std::map<tripoint_abs_sm, std::vector<vehicle *>> mp_extra_vehicles;
+static std::map<vehicle *, int> mp_extra_vehicle_seen;
+static int mp_extra_vehicle_gen = 0;
+static constexpr int MP_EXTRA_VEHICLE_TTL = 3;
 static std::map<tripoint_abs_ms, std::chrono::steady_clock::time_point> mp_vehicle_json_requests;
 static uint64_t mp_last_vehicle_hash_host = 0;
 static uint64_t mp_last_vehicle_hash_client = 0;
@@ -7077,21 +7084,119 @@ static uint64_t mp_vehicle_mirror_hash( const vehicle &veh )
     return h;
 }
 
-static void mp_clear_extra_vehicles()
+static bool mp_is_extra_vehicle( const vehicle *v )
 {
-    for( auto &kv : mp_extra_vehicles ) {
-        if( submap *sm = MAPBUFFER.lookup_submap( kv.first ) ) {
-            auto &vehs = sm->vehicles;
-            for( vehicle *v : kv.second ) {
-                vehs.erase( std::remove_if( vehs.begin(), vehs.end(),
-                [v]( const std::unique_ptr<vehicle> &p ) {
-                    return p.get() == v;
-                } ), vehs.end() );
+    for( const auto &kv : mp_extra_vehicles ) {
+        for( const vehicle *extra : kv.second ) {
+            if( extra == v ) {
+                return true;
             }
         }
     }
-    mp_extra_vehicles.clear();
-    get_map().clear_vehicle_level_caches();
+    return false;
+}
+
+static void mp_remove_extra_vehicles( const std::function<bool( vehicle * )> &pred )
+{
+    bool removed = false;
+    for( auto it = mp_extra_vehicles.begin(); it != mp_extra_vehicles.end(); ) {
+        std::vector<vehicle *> &vehs = it->second;
+        if( submap *sm = MAPBUFFER.lookup_submap( it->first ) ) {
+            auto &sm_vehs = sm->vehicles;
+            vehs.erase( std::remove_if( vehs.begin(), vehs.end(),
+            [&]( vehicle *v ) {
+                if( !pred( v ) ) {
+                    return false;
+                }
+                sm_vehs.erase( std::remove_if( sm_vehs.begin(), sm_vehs.end(),
+                [v]( const std::unique_ptr<vehicle> &p ) {
+                    return p.get() == v;
+                } ), sm_vehs.end() );
+                mp_extra_vehicle_seen.erase( v );
+                removed = true;
+                return true;
+            } ), vehs.end() );
+        } else {
+            for( vehicle *v : vehs ) {
+                mp_extra_vehicle_seen.erase( v );
+            }
+            vehs.clear();
+            removed = true;
+        }
+        if( vehs.empty() ) {
+            it = mp_extra_vehicles.erase( it );
+        } else {
+            ++it;
+        }
+    }
+    if( removed ) {
+        get_map().clear_vehicle_level_caches();
+    }
+}
+
+static void mp_clear_extra_vehicles()
+{
+    mp_remove_extra_vehicles( []( vehicle * ) {
+        return true;
+    } );
+    mp_extra_vehicle_seen.clear();
+}
+
+/* DDA MP v4.0a-377: an extra vehicle is a cache for the currently visible
+ * world, not a permanent part of the mirror. Each snapshot marks the extras
+ * whose footprint still appears in the live vpart stream; extras that vanish
+ * from the stream for several frames are detached, so the client cannot keep
+ * stale objects (and stale cargo/tools) after a car leaves the interest range
+ * or is destroyed on the host. */
+static void mp_prune_extra_vehicles()
+{
+    ++mp_extra_vehicle_gen;
+    std::set<tripoint_abs_ms> live_parts;
+    for( const mp_cached_vpart &vp : mp_vparts_cache ) {
+        live_parts.insert( vp.pos );
+    }
+    map &here = get_map();
+    mp_remove_extra_vehicles( [&]( vehicle *v ) {
+        bool seen = false;
+        for( int i = 0; i < v->part_count(); ++i ) {
+            const tripoint_abs_ms ap =
+                here.get_abs( v->bub_part_pos( here, v->part( i ) ) );
+            if( live_parts.count( ap ) > 0 ) {
+                seen = true;
+                break;
+            }
+        }
+        if( seen ) {
+            mp_extra_vehicle_seen[v] = mp_extra_vehicle_gen;
+            return false;
+        }
+        const auto prev = mp_extra_vehicle_seen.find( v );
+        if( prev == mp_extra_vehicle_seen.end() ) {
+            mp_extra_vehicle_seen[v] = mp_extra_vehicle_gen;
+            return false;
+        }
+        return mp_extra_vehicle_gen - prev->second > MP_EXTRA_VEHICLE_TTL;
+    } );
+}
+
+/* The session vehicle under the avatar is authoritative. If an on-demand
+ * extra object overlaps it, drop the extra so veh_interact/look never pick a
+ * stale duplicate. */
+static void mp_drop_extras_overlapping( const vehicle &primary )
+{
+    map &here = get_map();
+    std::set<tripoint_bub_ms> primary_parts;
+    for( int i = 0; i < primary.part_count(); ++i ) {
+        primary_parts.insert( primary.bub_part_pos( here, primary.part( i ) ) );
+    }
+    mp_remove_extra_vehicles( [&]( vehicle *v ) {
+        for( int i = 0; i < v->part_count(); ++i ) {
+            if( primary_parts.count( v->bub_part_pos( here, v->part( i ) ) ) > 0 ) {
+                return true;
+            }
+        }
+        return false;
+    } );
 }
 
 static void mp_attach_extra_vehicle( const tripoint_abs_ms &host_veh,
@@ -7101,8 +7206,18 @@ static void mp_attach_extra_vehicle( const tripoint_abs_ms &host_veh,
     const tripoint_abs_ms mirror_abs =
         get_avatar().pos_abs() + ( host_veh - host_viewer );
     const tripoint_bub_ms target = get_map().get_bub( mirror_abs );
-    if( get_map().inbounds( target ) && get_map().veh_at( target ) ) {
-        return;  // already attached
+    if( get_map().inbounds( target ) ) {
+        if( const optional_vpart_position existing = get_map().veh_at( target ) ) {
+            vehicle *old = &existing->vehicle();
+            if( !mp_is_extra_vehicle( old ) ) {
+                return;  // the authoritative session vehicle is already there
+            }
+            // A repeated on-demand request must refresh the extra object, not
+            // silently keep the first snapshot of it.
+            mp_remove_extra_vehicles( [old]( vehicle *v ) {
+                return v == old;
+            } );
+        }
     }
     const tripoint_abs_sm vsm = project_to<coords::sm>( mirror_abs );
     const tripoint_abs_ms sm_abs = project_to<coords::ms>( vsm );
@@ -7131,12 +7246,16 @@ static void mp_attach_extra_vehicle( const tripoint_abs_ms &host_veh,
         vehicle *ptr = veh.get();
         sm->vehicles.push_back( std::move( veh ) );
         mp_extra_vehicles[vsm].push_back( ptr );
+        mp_extra_vehicle_seen[ptr] = mp_extra_vehicle_gen;
         get_map().clear_vehicle_level_caches();
         get_map().add_vehicle_to_cache( ptr );
         mp_last_vehicle_hash_host = host_hash;
         mp_last_vehicle_hash_client = mp_vehicle_mirror_hash( *ptr );
         mp_last_vehicle_hash_ok = host_hash == 0 ||
                                   host_hash == mp_last_vehicle_hash_client;
+        if( mp_mirror_vehicle != nullptr ) {
+            mp_drop_extras_overlapping( *mp_mirror_vehicle );
+        }
         mp_inv_log( string_format(
                         "vehicle json: parts=%d pos=%d,%d z%d hash=%llx/%llx ok=%d",
                         ptr->part_count(), mirror_abs.x(), mirror_abs.y(),
@@ -7629,6 +7748,7 @@ static void mp_native_apply_snapshot( const snapshot &snap )
         mp_vparts_last_nonempty = false;
         mp_vparts_held = false;
     }
+    mp_prune_extra_vehicles();
     if( netplay::mp_diag_enabled() ) {
         static int mp_vlist_log = 0;
         if( mp_vlist_log < 5 ) {
@@ -12628,6 +12748,88 @@ void run_view_loop()
                                                     mp_last_vehicle_hash_client ),
                                                 ok ? 1 : 0 ) );
                                 ++mp_vm_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "vehicle_extra_ttl" ) {
+                        // DDA MP v4.0a-377: an extra vehicle must disappear
+                        // from the mirror once the host stops streaming its
+                        // parts (destroyed / left the interest range).
+                        static int mp_vt_phase = 0;
+                        static auto mp_vt_t0 = std::chrono::steady_clock::now();
+                        static bool mp_vt_already = false;
+                        static int mp_vt_parts = 0;
+                        if( mp_vt_phase == 0 ) {
+                            mp_vt_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_vehicle_extra", 0, {} );
+                            mp_inv_log( "test: vehicle extra ttl spawn" );
+                            ++mp_vt_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_vt_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_vt_t0 ).count();
+                            const tripoint_bub_ms p = get_avatar().pos_bub() +
+                                                      tripoint_rel_ms( 2, 0, 0 );
+                            if( mp_vt_phase == 1 && mp_vt_ms > 3000 ) {
+                                mp_vt_already = get_map().inbounds( p ) &&
+                                                get_map().veh_at( p ).has_value();
+                                netplay::client_send_intent( "vehicle_json", 0,
+                                                             { 2, 0, 0 } );
+                                mp_inv_log( string_format(
+                                                "test: vehicle extra ttl request already=%d",
+                                                mp_vt_already ? 1 : 0 ) );
+                                ++mp_vt_phase;
+                                sent = false;
+                            } else if( mp_vt_phase == 2 && mp_vt_ms > 6000 ) {
+                                mp_vt_parts = 0;
+                                if( get_map().inbounds( p ) ) {
+                                    if( const optional_vpart_position vp =
+                                            get_map().veh_at( p ) ) {
+                                        mp_vt_parts = vp->vehicle().part_count();
+                                    }
+                                }
+                                const bool pre_ok = !mp_vt_already &&
+                                                    mp_vt_parts > 0 &&
+                                                    ( mp_last_vehicle_hash_host == 0 ||
+                                                      mp_last_vehicle_hash_ok );
+                                mp_inv_log( string_format(
+                                                "test vehicle extra ttl pre parts=%d "
+                                                "hash_ok=%d already=%d ok=%d",
+                                                mp_vt_parts,
+                                                mp_last_vehicle_hash_ok ? 1 : 0,
+                                                mp_vt_already ? 1 : 0,
+                                                pre_ok ? 1 : 0 ) );
+                                netplay::client_send_intent(
+                                    "test_vehicle_extra_destroy", 0, {} );
+                                ++mp_vt_phase;
+                                sent = false;
+                            } else if( mp_vt_phase >= 3 && mp_vt_phase <= 7 &&
+                                       mp_vt_ms > 8000 +
+                                       ( mp_vt_phase - 3 ) * 1000 ) {
+                                netplay::client_request_snapshot();
+                                mp_inv_log( string_format(
+                                                "test: vehicle extra ttl snapshot %d",
+                                                mp_vt_phase - 2 ) );
+                                ++mp_vt_phase;
+                                sent = false;
+                            } else if( mp_vt_phase == 8 && mp_vt_ms > 14000 ) {
+                                const bool present = get_map().inbounds( p ) &&
+                                                     get_map().veh_at( p ).has_value();
+                                int extras = 0;
+                                for( const auto &kv : mp_extra_vehicles ) {
+                                    extras += static_cast<int>( kv.second.size() );
+                                }
+                                const bool ok = mp_vt_parts > 0 && !present;
+                                mp_inv_log( string_format(
+                                                "test vehicle extra ttl pos=%d,%d "
+                                                "was=%d present=%d extras=%d ok=%d",
+                                                p.x(), p.y(), mp_vt_parts,
+                                                present ? 1 : 0, extras,
+                                                ok ? 1 : 0 ) );
+                                ++mp_vt_phase;
                                 sent = true;
                             } else {
                                 sent = false;

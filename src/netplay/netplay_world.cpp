@@ -12877,6 +12877,48 @@ static bool mp_cmd_test_vehicle_extra( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_vehicle_extra_destroy( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-377: remove the extra test bicycle from the host world.
+    // Its vparts stop streaming, so the client must prune the on-demand
+    // vehicle object after the TTL instead of keeping stale cargo/tools.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    const tripoint_bub_ms p = av->pos_bub() + tripoint_rel_ms( 2, 0, 0 );
+    bool ok = false;
+    int parts = 0;
+    if( here.inbounds( p ) ) {
+        if( const optional_vpart_position vp = here.veh_at( p ) ) {
+            vehicle &veh = vp->vehicle();
+            bool under_avatar = false;
+            if( const optional_vpart_position avvp = here.veh_at( av->pos_bub() ) ) {
+                under_avatar = &avvp->vehicle() == &veh;
+            }
+            if( !under_avatar ) {
+                parts = veh.part_count();
+                here.destroy_vehicle( &veh );
+                ok = true;
+            }
+        }
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test vehicle extra destroy sid=%d pos=%d,%d ok=%d parts=%d\n",
+                      in.sid, p.x(), p.y(), ok ? 1 : 0, parts );
+        std::fclose( f );
+    }
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
 {
     // DDA MP v4.0a-371: one zombie with non-default HP/effect and one NPC
@@ -14211,6 +14253,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "item_json", mp_cmd_item_json );
         r.emplace( "vehicle_json", mp_cmd_vehicle_json );
         r.emplace( "test_vehicle_extra", mp_cmd_test_vehicle_extra );
+        r.emplace( "test_vehicle_extra_destroy", mp_cmd_test_vehicle_extra_destroy );
         r.emplace( "test_creature_state", mp_cmd_test_creature_state );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
