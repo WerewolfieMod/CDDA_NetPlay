@@ -1153,12 +1153,16 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
     // session avatar can see (or everything for a watcher), and within the
     // visible range (the client sidebar list and compass show creatures well
     // beyond the streamed tile frame, exactly like the host).
+    Character &mp_hash_viewer = viewer != nullptr ?
+                                static_cast<Character &>( *viewer ) :
+                                static_cast<Character &>( u );
     auto mp_in_frame = [&]( const tripoint_bub_ms & p ) {
         const tripoint_rel_ms rel = p - center;
         return std::abs( rel.x() ) <= 60 && std::abs( rel.y() ) <= 60;
     };
     for( monster &mon : g->all_monsters() ) {
-        if( mon.is_dead_state() || !here.inbounds( mon.pos_bub() ) ||
+        if( mon.is_dead_state() || mon.type == nullptr ||
+            !here.inbounds( mon.pos_bub() ) ||
             !mp_in_frame( mon.pos_bub() ) ) {
             continue;
         }
@@ -1169,8 +1173,18 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
         JsonOut js( os );
         mon.serialize( js );
         const tripoint_abs_ms ap = mon.pos_abs();
-        out.creatures.push_back( { 0, ap.x(), ap.y(), ap.z(),
-                                   static_cast<uint8_t>( mon.facing ), os.str() } );
+        snapshot::creature_frame cf;
+        cf.kind = 0;
+        cf.ax = ap.x();
+        cf.ay = ap.y();
+        cf.az = ap.z();
+        cf.facing = static_cast<uint8_t>( mon.facing );
+        cf.type = mon.type->id.str();
+        cf.hp = mon.get_hp();
+        cf.id = 0;
+        cf.attitude = static_cast<uint8_t>( mon.attitude_to( mp_hash_viewer ) );
+        cf.json = os.str();
+        out.creatures.push_back( std::move( cf ) );
     }
     for( npc &guy : g->all_npcs() ) {
         if( &guy == viewer || !here.inbounds( guy.pos_bub() ) ||
@@ -1184,8 +1198,18 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
         JsonOut js( os );
         guy.serialize( js );
         const tripoint_abs_ms ap = guy.pos_abs();
-        out.creatures.push_back( { 1, ap.x(), ap.y(), ap.z(),
-                                   static_cast<uint8_t>( guy.facing ), os.str() } );
+        snapshot::creature_frame cf;
+        cf.kind = 1;
+        cf.ax = ap.x();
+        cf.ay = ap.y();
+        cf.az = ap.z();
+        cf.facing = static_cast<uint8_t>( guy.facing );
+        cf.type = "npc";
+        cf.hp = guy.get_hp();
+        cf.id = static_cast<int>( guy.getID().get_value() );
+        cf.attitude = static_cast<uint8_t>( guy.attitude_to( mp_hash_viewer ) );
+        cf.json = os.str();
+        out.creatures.push_back( std::move( cf ) );
     }
     // DDA MP v4.2: the host player's own avatar is not in the NPC list or the
     // creature tracker, so ship it separately as kind 2 for the client's
@@ -1196,8 +1220,18 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
         JsonOut js( os );
         u.serialize( js );
         const tripoint_abs_ms ap = u.pos_abs();
-        out.creatures.push_back( { 2, ap.x(), ap.y(), ap.z(),
-                                   static_cast<uint8_t>( u.facing ), os.str() } );
+        snapshot::creature_frame cf;
+        cf.kind = 2;
+        cf.ax = ap.x();
+        cf.ay = ap.y();
+        cf.az = ap.z();
+        cf.facing = static_cast<uint8_t>( u.facing );
+        cf.type = "avatar";
+        cf.hp = u.get_hp();
+        cf.id = static_cast<int>( u.getID().get_value() );
+        cf.attitude = 0;
+        cf.json = os.str();
+        out.creatures.push_back( std::move( cf ) );
     }
 }
 
@@ -1246,6 +1280,14 @@ static std::string mp_hash_item_key( const snapshot::item_desc &d )
 static std::string mp_hash_field_key( const snapshot::field_desc &d )
 {
     return string_format( "%s|%d", d.type.c_str(), static_cast<int>( d.intensity ) );
+}
+
+static std::string mp_hash_vpart_key( const snapshot::vehicle_part_frame &vp )
+{
+    return string_format( "%d|%d|%d|%s|%s|%d|%d|%d",
+                          vp.ax, vp.ay, vp.az, vp.id.c_str(), vp.variant.c_str(),
+                          static_cast<int>( vp.sub ), static_cast<int>( vp.rot ),
+                          vp.memory ? 1 : 0 );
 }
 
 static uint64_t mp_compute_snapshot_mirror_hash( const snapshot &snap )
@@ -1306,6 +1348,28 @@ static uint64_t mp_compute_snapshot_mirror_hash( const snapshot &snap )
         }
         mp_hash_u64( h, 0xFFFFFFFFu );
     }
+    for( const snapshot::creature_frame &cf : snap.creatures ) {
+        if( cf.kind == 2 ) {
+            continue;  // host avatar is rendered from tile cells; not hashed
+        }
+        mp_hash_u64( h, cf.kind );
+        mp_hash_u64( h, static_cast<uint64_t>( cf.ax ) );
+        mp_hash_u64( h, static_cast<uint64_t>( cf.ay ) );
+        mp_hash_u64( h, static_cast<uint64_t>( cf.az ) );
+        mp_hash_str( h, cf.type );
+        mp_hash_u64( h, static_cast<uint64_t>( cf.hp ) );
+        mp_hash_u64( h, cf.attitude );
+        mp_hash_u64( h, cf.facing );
+    }
+    std::vector<std::string> vparts;
+    for( const snapshot::vehicle_part_frame &vp : snap.vehicle_parts ) {
+        vparts.push_back( mp_hash_vpart_key( vp ) );
+    }
+    std::sort( vparts.begin(), vparts.end() );
+    for( const std::string &key : vparts ) {
+        mp_hash_str( h, key );
+    }
+    mp_hash_str( h, snap.vehicle_json );
     return h;
 }
 

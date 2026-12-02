@@ -427,9 +427,13 @@ struct snapshot {
     bool has_time = false;
     int turn = 0;
     /// DDA MP v4.0a-372: authoritative checksum of the visible mirror frame
-    /// (terrain/furniture/trap/fields/ground items). The client recomputes it
-    /// after applying the snapshot; a mismatch is a mirror desync.
+    /// (terrain/furniture/trap/fields/ground items/creatures/vehicle parts).
+    /// The client recomputes it after applying the snapshot; a mismatch is a
+    /// mirror desync.
     uint64_t mirror_hash = 0;
+    /// DDA MP v4.0a-373: per-session monotonic snapshot revision. The client
+    /// checks for gaps/out-of-order delivery; deltas can build on this later.
+    uint32_t revision = 0;
     std::string weather;
     /// FacingDirection of the session avatar (the frame's viewer), streamed
     /// because Character::store/load does not carry `facing`.
@@ -493,6 +497,12 @@ struct snapshot {
         /// FacingDirection (NONE=0, LEFT=1, RIGHT=2). Character::store does not
         /// save it, so without this the mirror always looked right.
         uint8_t facing = 2;
+        /// DDA MP v4.0a-373: canonical mirror-hash facts. type is the mtype id
+        /// for monsters, "npc" for NPCs, "avatar" for the host player.
+        std::string type;
+        int hp = 0;
+        int id = 0;          // character/npc id; 0 for monsters
+        uint8_t attitude = 0;
         std::string json;
     };
     std::vector<creature_frame> creatures;

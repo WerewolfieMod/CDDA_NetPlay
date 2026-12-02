@@ -6725,6 +6725,9 @@ static uint64_t mp_last_mirror_hash_host = 0;
 static uint64_t mp_last_mirror_hash_client = 0;
 static bool mp_last_mirror_hash_ok = false;
 static int mp_mirror_hash_logs = 0;
+static uint32_t mp_first_snapshot_revision = 0;
+static uint32_t mp_last_snapshot_revision = 0;
+static int mp_snapshot_revision_gaps = 0;
 
 static void mp_mirror_hash_bytes( uint64_t &h, const void *data, size_t n )
 {
@@ -6771,6 +6774,14 @@ static std::string mp_mirror_hash_field_key( const field_entry &fe )
 {
     return string_format( "%s|%d", fe.get_field_type().id().str().c_str(),
                           fe.get_field_intensity() );
+}
+
+static std::string mp_mirror_hash_vpart_key( const snapshot::vehicle_part_frame &vp )
+{
+    return string_format( "%d|%d|%d|%s|%s|%d|%d|%d",
+                          vp.ax, vp.ay, vp.az, vp.id.c_str(), vp.variant.c_str(),
+                          static_cast<int>( vp.sub ), static_cast<int>( vp.rot ),
+                          vp.memory ? 1 : 0 );
 }
 
 static uint64_t mp_compute_mirror_hash( const snapshot &snap,
@@ -6832,6 +6843,56 @@ static uint64_t mp_compute_mirror_hash( const snapshot &snap,
             mp_mirror_hash_u64( h, 0xFFFFFFFFu );
         }
     }
+    for( const snapshot::creature_frame &cf : snap.creatures ) {
+        if( cf.kind == 2 ) {
+            continue;
+        }
+        std::string type;
+        int hp = -1;
+        int id = -1;
+        int attitude = -1;
+        uint8_t facing = cf.facing;
+        const tripoint_bub_ms cp =
+            here.get_bub( tripoint_abs_ms( cf.ax, cf.ay, cf.az ) );
+        if( here.inbounds( cp ) ) {
+            if( cf.kind == 0 ) {
+                if( monster *mon = get_creature_tracker().creature_at<monster>( cp ) ) {
+                    type = mon->type != nullptr ? mon->type->id.str() : std::string();
+                    hp = mon->get_hp();
+                    attitude = static_cast<int>( mon->attitude_to( get_avatar() ) );
+                    facing = static_cast<uint8_t>( mon->facing );
+                }
+            } else {
+                if( npc *guy = get_creature_tracker().creature_at<npc>( cp ) ) {
+                    type = "npc";
+                    hp = guy->get_hp();
+                    id = static_cast<int>( guy->getID().get_value() );
+                    attitude = static_cast<int>( guy->attitude_to( get_avatar() ) );
+                    facing = static_cast<uint8_t>( guy->facing );
+                }
+            }
+        }
+        if( type.empty() ) {
+            type = "<missing>";
+        }
+        mp_mirror_hash_u64( h, cf.kind );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( cf.ax ) );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( cf.ay ) );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( cf.az ) );
+        mp_mirror_hash_str( h, type );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( hp ) );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( attitude ) );
+        mp_mirror_hash_u64( h, facing );
+    }
+    std::vector<std::string> vparts;
+    for( const snapshot::vehicle_part_frame &vp : snap.vehicle_parts ) {
+        vparts.push_back( mp_mirror_hash_vpart_key( vp ) );
+    }
+    std::sort( vparts.begin(), vparts.end() );
+    for( const std::string &key : vparts ) {
+        mp_mirror_hash_str( h, key );
+    }
+    mp_mirror_hash_str( h, snap.vehicle_json );
     return h;
 }
 
@@ -7419,13 +7480,39 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                                    here.furn( center ).id().str().c_str(),
                                    static_cast<int>( here.i_at( center ).size() ) ) );
     }
+    // DDA MP v4.0a-373: per-session revision must advance by exactly one.
+    if( snap.revision != 0 ) {
+        if( mp_first_snapshot_revision == 0 ) {
+            mp_first_snapshot_revision = snap.revision;
+        }
+        // The same snapshot is re-applied on every draw, so an equal revision
+        // is not a gap; only a jump or an out-of-order frame is.
+        if( mp_last_snapshot_revision != 0 &&
+            snap.revision != mp_last_snapshot_revision &&
+            snap.revision != mp_last_snapshot_revision + 1 ) {
+            ++mp_snapshot_revision_gaps;
+            mp_inv_log( string_format( "snap revision gap prev=%u now=%u",
+                                       mp_last_snapshot_revision, snap.revision ) );
+        }
+        if( snap.revision > mp_last_snapshot_revision ) {
+            mp_last_snapshot_revision = snap.revision;
+        }
+    }
     // DDA MP v4.0a-372: verify the applied mirror against the host checksum.
     mp_last_mirror_hash_host = snap.mirror_hash;
     mp_last_mirror_hash_client = mp_compute_mirror_hash( snap, center );
     mp_last_mirror_hash_ok = snap.mirror_hash == 0 ||
                              mp_last_mirror_hash_host == mp_last_mirror_hash_client;
-    if( snap.mirror_hash != 0 && ( !mp_last_mirror_hash_ok ||
-                                   mp_mirror_hash_logs < 3 ) ) {
+    const auto mp_hash_now = std::chrono::steady_clock::now();
+    static auto mp_last_hash_log = mp_hash_now - std::chrono::seconds( 10 );
+    const bool mp_hash_log_now = snap.mirror_hash != 0 &&
+                                 ( ( !mp_last_mirror_hash_ok &&
+                                     mp_hash_now - mp_last_hash_log > std::chrono::seconds( 5 ) ) ||
+                                   mp_mirror_hash_logs < 3 );
+    if( mp_hash_log_now ) {
+        if( !mp_last_mirror_hash_ok ) {
+            mp_last_hash_log = mp_hash_now;
+        }
         ++mp_mirror_hash_logs;
         mp_inv_log( string_format(
                         "mirror hash host=%llx client=%llx ok=%d",
@@ -7434,11 +7521,9 @@ static void mp_native_apply_snapshot( const snapshot &snap )
                         mp_last_mirror_hash_ok ? 1 : 0 ) );
     }
     if( snap.mirror_hash != 0 && !mp_last_mirror_hash_ok ) {
-        static auto mp_last_resync = std::chrono::steady_clock::now() -
-                                     std::chrono::seconds( 10 );
-        const auto now = std::chrono::steady_clock::now();
-        if( now - mp_last_resync > std::chrono::seconds( 5 ) ) {
-            mp_last_resync = now;
+        static auto mp_last_resync = mp_hash_now - std::chrono::seconds( 10 );
+        if( mp_hash_now - mp_last_resync > std::chrono::seconds( 5 ) ) {
+            mp_last_resync = mp_hash_now;
             mp_inv_log( "mirror hash: requesting full resync" );
             netplay::client_request_snapshot();
         }
@@ -8190,6 +8275,9 @@ void run_view_loop()
     mp_full_item_json.clear();
     mp_ground_item_pos.clear();
     mp_item_json_requests.clear();
+    mp_first_snapshot_revision = 0;
+    mp_last_snapshot_revision = 0;
+    mp_snapshot_revision_gaps = 0;
 #if defined(TILES)    // Diagnostics trace for the tileset replay renderer. Written next to the
     // exe when the game is launched without a changed working dir.
     static auto mp_tlog = []( const std::string & msg ) {
@@ -12188,6 +12276,9 @@ void run_view_loop()
                         if( mp_mh_phase == 0 ) {
                             mp_mh_t0 = std::chrono::steady_clock::now();
                             netplay::client_send_intent( "test_multi_field", 0, {} );
+                            netplay::client_send_intent( "test_creature_state", 0, {} );
+                            // Spawn/refuel a car without opening the parts menu.
+                            netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
                             mp_inv_log( "test: mirror hash request" );
                             ++mp_mh_phase;
                             sent = false;
@@ -12206,6 +12297,37 @@ void run_view_loop()
                                                     mp_last_mirror_hash_client ),
                                                 ok ? 1 : 0 ) );
                                 ++mp_mh_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "revision" ) {
+                        // DDA MP v4.0a-373: trigger a fresh frame and verify
+                        // per-session snapshot revisions are contiguous.
+                        static int mp_rv_phase = 0;
+                        static auto mp_rv_t0 = std::chrono::steady_clock::now();
+                        if( mp_rv_phase == 0 ) {
+                            mp_rv_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_multi_field", 0, {} );
+                            mp_inv_log( "test: revision request" );
+                            ++mp_rv_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_rv_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_rv_t0 ).count();
+                            if( mp_rv_phase == 1 && mp_rv_ms > 3000 ) {
+                                const bool ok = mp_first_snapshot_revision != 0 &&
+                                                mp_last_snapshot_revision >=
+                                                mp_first_snapshot_revision &&
+                                                mp_snapshot_revision_gaps == 0;
+                                mp_inv_log( string_format(
+                                                "test revision first=%u last=%u gaps=%d ok=%d",
+                                                mp_first_snapshot_revision,
+                                                mp_last_snapshot_revision,
+                                                mp_snapshot_revision_gaps, ok ? 1 : 0 ) );
+                                ++mp_rv_phase;
                                 sent = true;
                             } else {
                                 sent = false;

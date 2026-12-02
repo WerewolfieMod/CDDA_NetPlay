@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-372";
+static constexpr const char *NETPLAY_VERSION = "4.0a-373";
 
 std::string data_manifest_hash()
 {
@@ -488,6 +488,8 @@ struct netplay_state {
      * the streamed frame centred on. Look/fire camera scrolling. */
     std::map<int, std::pair<int, int>> client_view_offsets;
     std::map<int, int> client_view_z;
+    /* DDA MP v4.0a-373: per-session snapshot revision. */
+    std::map<int, uint32_t> snapshot_revision;
     std::vector<std::vector<char>> client_out;
     std::mutex client_out_mutex;
 
@@ -1941,7 +1943,8 @@ static std::vector<char> maybe_decompress( const char *data, size_t size )
     return out;
 }
 
-static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
+static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap,
+        uint32_t revision )
 {
     std::vector<char> p;
     put_u16( p, static_cast<uint16_t>( snap.width ) );
@@ -1952,6 +1955,7 @@ static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
     put_i32( p, snap.turn );
     put_u32( p, static_cast<uint32_t>( snap.mirror_hash & 0xFFFFFFFFu ) );
     put_u32( p, static_cast<uint32_t>( snap.mirror_hash >> 32 ) );
+    put_u32( p, revision );
     put_str32( p, snap.weather );
     put_str32( p, snap.vehicle_json );
     put_i32( p, snap.veh_ax );
@@ -1988,6 +1992,10 @@ static std::vector<char> encode_snapshot_payload_raw( const snapshot &snap )
         put_i32( p, cf.ay );
         put_i32( p, cf.az );
         p.push_back( static_cast<char>( cf.facing ) );
+        put_str8( p, cf.type );
+        put_i32( p, cf.hp );
+        put_i32( p, cf.id );
+        p.push_back( static_cast<char>( cf.attitude ) );
         put_str32( p, cf.json );
     }
     for( const cell &c : snap.cells ) {
@@ -2179,12 +2187,13 @@ static void mp_log_snapshot_bytes( const char *who, const std::vector<char> &raw
 
 void host_broadcast_snapshot( const snapshot &snap )
 {
-    const std::vector<char> mp_raw = encode_snapshot_payload_raw( snap );
-    std::vector<char> f = encode_frame( frame::SNAPSHOT, maybe_compress( mp_raw ) );
     std::lock_guard<std::mutex> lk( state.sessions_mutex );
-    mp_log_snapshot_bytes( "broadcast", mp_raw, f, state.id2sock.size() );
     auto it = state.id2sock.begin();
     while( it != state.id2sock.end() ) {
+        const uint32_t revision = ++state.snapshot_revision[it->first];
+        const std::vector<char> mp_raw = encode_snapshot_payload_raw( snap, revision );
+        std::vector<char> f = encode_frame( frame::SNAPSHOT, maybe_compress( mp_raw ) );
+        mp_log_snapshot_bytes( "broadcast", mp_raw, f, 1 );
         if( send_all( it->second, f ) ) {
             ++it;
         } else {
@@ -2273,7 +2282,8 @@ bool host_send_snapshot_to_sid( int sid, const snapshot &snap )
         return false;
     }
     mp_mem_probe( sid, snap );
-    const std::vector<char> mp_raw = encode_snapshot_payload_raw( snap );
+    const uint32_t revision = ++state.snapshot_revision[sid];
+    const std::vector<char> mp_raw = encode_snapshot_payload_raw( snap, revision );
     std::vector<char> f = encode_frame( frame::SNAPSHOT, maybe_compress( mp_raw ) );
     {
         char mp_who[64];
@@ -4041,6 +4051,7 @@ static void client_run( socket_t sock )
             const uint64_t mp_hash_low = r.get_u32();
             const uint64_t mp_hash_high = r.get_u32();
             snap.mirror_hash = mp_hash_low | ( mp_hash_high << 32 );
+            snap.revision = r.get_u32();
             snap.weather = r.get_str32();
             snap.vehicle_json = r.get_str32();
             snap.veh_ax = r.get_i32();
@@ -4117,6 +4128,10 @@ static void client_run( socket_t sock )
                 cf.ay = r.get_i32();
                 cf.az = r.get_i32();
                 cf.facing = static_cast<uint8_t>( r.get_u8() );
+                cf.type = r.get_str8();
+                cf.hp = r.get_i32();
+                cf.id = r.get_i32();
+                cf.attitude = static_cast<uint8_t>( r.get_u8() );
                 cf.json = r.get_str32();
                 snap.creatures.push_back( std::move( cf ) );
             }
