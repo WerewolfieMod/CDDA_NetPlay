@@ -11949,6 +11949,98 @@ void run_view_loop()
                                 sent = false;
                             }
                         }
+                    } else if( action_name == "creature_state" ) {
+                        // DDA MP v4.0a-371: host spawns a zombie and an NPC
+                        // with known HP/effects/equipment; check the mirror.
+                        static int mp_cs_phase = 0;
+                        static auto mp_cs_t0 = std::chrono::steady_clock::now();
+                        if( mp_cs_phase == 0 ) {
+                            mp_cs_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_creature_state", 0, {} );
+                            mp_inv_log( "test: creature state request" );
+                            ++mp_cs_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_cs_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_cs_t0 ).count();
+                            if( mp_cs_phase == 1 && mp_cs_ms > 3000 ) {
+                                int mon_hp = -1;
+                                int mon_stun = 0;
+                                int mon_att = -1;
+                                bool mon_found = false;
+                                for( monster &mon : g->all_monsters() ) {
+                                    if( mon.type == nullptr ||
+                                        mon.type->id != mtype_id( "mon_zombie" ) ) {
+                                        continue;
+                                    }
+                                    if( mon.get_hp() != 37 ) {
+                                        continue;
+                                    }
+                                    mon_found = true;
+                                    mon_hp = mon.get_hp();
+                                    mon_stun = mon.has_effect( efftype_id( "stunned" ) ) ? 1 : 0;
+                                    mon_att = static_cast<int>( mon.attitude_to( get_avatar() ) );
+                                    break;
+                                }
+                                int npc_arm = -1;
+                                int npc_stun = 0;
+                                int npc_att = -1;
+                                int npc_worn = 0;
+                                std::string npc_wield;
+                                bool npc_found = false;
+                                for( npc &guy : g->all_npcs() ) {
+                                    if( !guy.has_effect( efftype_id( "stunned" ) ) ) {
+                                        continue;
+                                    }
+                                    item_location w = guy.get_wielded_item();
+                                    if( !w || w->typeId() != itype_id( "screwdriver" ) ) {
+                                        continue;
+                                    }
+                                    npc_found = true;
+                                    npc_arm = guy.get_part_hp_cur( bodypart_id( "arm_l" ) );
+                                    npc_stun = guy.has_effect( efftype_id( "stunned" ) ) ? 1 : 0;
+                                    npc_att = static_cast<int>( guy.get_attitude() );
+                                    npc_wield = w->typeId().str();
+                                    npc_worn = guy.worn.amount_worn( itype_id( "backpack" ) );
+                                    break;
+                                }
+                                int list_mon = 0;
+                                int list_npc = 0;
+                                monster_visible_info &mv = get_avatar().get_mon_visible();
+                                for( const auto &dir : mv.unique_mons ) {
+                                    for( const auto &entry : dir ) {
+                                        list_mon += entry.second;
+                                    }
+                                }
+                                for( const auto &dir : mv.unique_types ) {
+                                    list_npc += static_cast<int>( dir.size() );
+                                }
+                                const bool ok = mon_found && mon_hp == 37 &&
+                                                mon_stun == 1 &&
+                                                mon_att == static_cast<int>(
+                                                    Creature::Attitude::HOSTILE ) &&
+                                                npc_found && npc_arm == 7 &&
+                                                npc_stun == 1 &&
+                                                npc_att == static_cast<int>( NPCATT_NULL ) &&
+                                                npc_wield == "screwdriver" &&
+                                                npc_worn == 1 &&
+                                                list_mon > 0 && list_npc > 0;
+                                mp_inv_log( string_format(
+                                                "test creature client mon=%d hp=%d "
+                                                "stunned=%d attitude=%d npc=%d arm_l=%d "
+                                                "stunned=%d wield=%s worn=%d attitude=%d "
+                                                "list_mon=%d list_npc=%d ok=%d",
+                                                mon_found ? 1 : 0, mon_hp, mon_stun,
+                                                mon_att, npc_found ? 1 : 0, npc_arm,
+                                                npc_stun, npc_wield.c_str(), npc_worn,
+                                                npc_att, list_mon, list_npc, ok ? 1 : 0 ) );
+                                ++mp_cs_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
                     } else if( action_name == "body_test" ) {
                         static int mp_body_phase = 0;
                         static auto mp_body_t0 = std::chrono::steady_clock::now();

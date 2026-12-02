@@ -12526,6 +12526,86 @@ static bool mp_cmd_item_json( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-371: one zombie with non-default HP/effect and one NPC
+    // with equipment/effect/attitude. The client mirror must reproduce both.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    auto find_free = [&]( const tripoint_bub_ms & base ) {
+        static const point offsets[] = {
+            { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 },
+            { -1, 1 }, { 1, -1 }, { -1, -1 }, { 2, 0 }, { -2, 0 }
+        };
+        for( const point &off : offsets ) {
+            const tripoint_bub_ms p = base + tripoint_rel_ms( off.x, off.y, 0 );
+            if( here.inbounds( p ) && here.passable( p ) &&
+                get_creature_tracker().creature_at( p, true ) == nullptr ) {
+                return p;
+            }
+        }
+        return base;
+    };
+    const tripoint_bub_ms p1 = find_free( av->pos_bub() );
+    monster *mon = g->place_critter_at( mtype_id( "mon_zombie" ), p1 );
+    if( mon != nullptr ) {
+        mon->set_hp( 37 );
+        mon->add_effect( efftype_id( "stunned" ), 100_turns );
+    }
+    const tripoint_bub_ms p2 = find_free( av->pos_bub() );
+    std::string unique_id;
+    std::vector<trait_id> traits;
+    npc *npc_ptr = nullptr;
+    if( g->spawn_npc( p2, npc_template_id( "derelict_dweller" ), unique_id, traits,
+                      std::nullopt ) ) {
+        npc_ptr = get_creature_tracker().creature_at<npc>( p2 );
+        if( npc_ptr != nullptr ) {
+            npc_ptr->set_attitude( NPCATT_NULL );
+            npc_ptr->set_part_hp_cur( bodypart_id( "arm_l" ), 7 );
+            npc_ptr->add_effect( efftype_id( "stunned" ), 100_turns );
+            npc_ptr->set_wielded_item( item( itype_id( "screwdriver" ), calendar::turn ) );
+            npc_ptr->wear_item( item( itype_id( "backpack" ), calendar::turn ), false );
+            npc_ptr->i_add( item( itype_id( "rock" ), calendar::turn ) );
+        }
+    }
+    const std::string npc_wield =
+        npc_ptr != nullptr && npc_ptr->get_wielded_item() ?
+        npc_ptr->get_wielded_item()->typeId().str() : std::string();
+    const int npc_backpacks =
+        npc_ptr != nullptr ? npc_ptr->worn.amount_worn( itype_id( "backpack" ) ) : 0;
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f,
+                      "test creature host sid=%d mon=%d pos=%d,%d hp=%d stunned=%d "
+                      "attitude=%d npc=%d id=%d pos2=%d,%d arm_l=%d stunned=%d "
+                      "wield=%s bp=%d attitude=%d\n",
+                      in.sid, mon != nullptr ? 1 : 0, p1.x(), p1.y(),
+                      mon != nullptr ? mon->get_hp() : -1,
+                      mon != nullptr && mon->has_effect( efftype_id( "stunned" ) ) ? 1 : 0,
+                      mon != nullptr ? static_cast<int>( mon->attitude_to( *av ) ) : -1,
+                      npc_ptr != nullptr ? 1 : 0,
+                      npc_ptr != nullptr ?
+                      static_cast<int>( npc_ptr->getID().get_value() ) : -1,
+                      p2.x(), p2.y(),
+                      npc_ptr != nullptr ?
+                      npc_ptr->get_part_hp_cur( bodypart_id( "arm_l" ) ) : -1,
+                      npc_ptr != nullptr && npc_ptr->has_effect( efftype_id( "stunned" ) ) ? 1 : 0,
+                      npc_wield.c_str(), npc_backpacks,
+                      npc_ptr != nullptr ? static_cast<int>( npc_ptr->get_attitude() ) : -1 );
+        std::fclose( f );
+    }
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_mission_ui( const netplay::intent_request &in )
 {
     return netplay::host_send_native_missions( in.sid );
@@ -13713,6 +13793,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_item_state", mp_cmd_test_item_state );
         r.emplace( "test_item_contents", mp_cmd_test_item_contents );
         r.emplace( "item_json", mp_cmd_item_json );
+        r.emplace( "test_creature_state", mp_cmd_test_creature_state );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );
         for( const char *id : { "grab_release", "test_grab_start", "test_grab_drag" } ) {
