@@ -2781,6 +2781,7 @@ static void mp_draw_aim_panel()
  * overlay_begin/end so this and the sidebar share one frame. */
 static int mp_native_sidebar_width();
 static bool mp_native_render_enabled();
+static void mp_native_request_ground_item_json( const tripoint_bub_ms &p );
 
 static void mp_draw_cursor_info( const snapshot &snap )
 {
@@ -2834,6 +2835,11 @@ static void mp_draw_cursor_info( const snapshot &snap )
                    lctxt.get_action_name( "TOGGLE_FAST_SCROLL" ) );
     }
     int line = 1;
+    // DDA MP v4.0a-370: the look panel is the natural place to ask for the
+    // full item tree; compact ground items would otherwise show no contents.
+    if( mp_cursor == mp_cursor_mode::look ) {
+        mp_native_request_ground_item_json( lp );
+    }
     try {
         g->pre_print_all_tile_info( lp, win, line, info_h - 4, cache );
     } catch( const std::exception &e ) {
@@ -6711,6 +6717,33 @@ static mp_stream_frame_rect mp_stream_frame;
  * snapshots until the item leaves the interest frame. */
 static std::map<std::string, std::string> mp_full_item_json;
 static std::map<std::string, tripoint_abs_ms> mp_ground_item_pos;
+/* One request per uid per few seconds; the look cursor is redrawn every frame. */
+static std::map<std::string, std::chrono::steady_clock::time_point> mp_item_json_requests;
+
+static void mp_native_request_ground_item_json( const tripoint_bub_ms &p )
+{
+    map &here = get_map();
+    if( !here.inbounds( p ) ) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    for( const item &it : here.i_at( p ) ) {
+        const std::string uid = it.get_var( "mp_ground_uid", std::string() );
+        if( uid.empty() || mp_full_item_json.find( uid ) != mp_full_item_json.end() ) {
+            continue;
+        }
+        const auto req = mp_item_json_requests.find( uid );
+        if( req != mp_item_json_requests.end() &&
+            now - req->second < std::chrono::seconds( 5 ) ) {
+            continue;
+        }
+        mp_item_json_requests[uid] = now;
+        netplay::client_send_intent( "item_json", 0, {}, uid );
+        if( netplay::mp_diag_enabled() ) {
+            mp_inv_log( "item json request: uid=" + uid );
+        }
+    }
+}
 
 static void mp_native_replace_ground_item( const std::string &uid,
         const std::string &json )
@@ -8017,6 +8050,7 @@ void run_view_loop()
     // from a previous world/session (uid values can coincide).
     mp_full_item_json.clear();
     mp_ground_item_pos.clear();
+    mp_item_json_requests.clear();
 #if defined(TILES)    // Diagnostics trace for the tileset replay renderer. Written next to the
     // exe when the game is launched without a changed working dir.
     static auto mp_tlog = []( const std::string & msg ) {
@@ -11849,6 +11883,67 @@ void run_view_loop()
                                                 uid.c_str(), owner.c_str(), ammo.c_str(),
                                                 remaining, contents, ok ? 1 : 0 ) );
                                 ++mp_ic_phase;
+                                sent = true;
+                            } else {
+                                sent = false;
+                            }
+                        }
+                    } else if( action_name == "look_item_contents" ) {
+                        // DDA MP v4.0a-370: the native look panel itself must
+                        // request the full item tree for the cursor tile.
+                        static int mp_lic_phase = 0;
+                        static auto mp_lic_t0 = std::chrono::steady_clock::now();
+                        if( mp_lic_phase == 0 ) {
+                            mp_lic_t0 = std::chrono::steady_clock::now();
+                            netplay::client_send_intent( "test_item_contents", 0, {} );
+                            mp_inv_log( "test: look item contents setup" );
+                            ++mp_lic_phase;
+                            sent = false;
+                        } else {
+                            const long long mp_lic_ms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - mp_lic_t0 ).count();
+                            if( mp_lic_phase == 1 && mp_lic_ms > 3000 ) {
+                                mp_cursor = mp_cursor_mode::look;
+                                mp_cursor_dx = 0;
+                                mp_cursor_dy = 0;
+                                mp_view_dz = 0;
+                                mp_inv_log( "test: look item contents open" );
+                                ++mp_lic_phase;
+                                sent = false;
+                            } else if( mp_lic_phase == 2 && mp_lic_ms > 6500 ) {
+                                const tripoint_bub_ms p = get_avatar().pos_bub();
+                                std::string uid;
+                                std::string owner;
+                                std::string ammo;
+                                int remaining = -1;
+                                int contents = -1;
+                                if( get_map().inbounds( p ) ) {
+                                    for( const item &it : get_map().i_at( p ) ) {
+                                        uid = it.get_var( "mp_ground_uid", std::string() );
+                                        if( uid.empty() ) {
+                                            continue;
+                                        }
+                                        owner = it.get_owner().str();
+                                        ammo = it.ammo_current().str();
+                                        remaining = it.ammo_remaining();
+                                        contents = static_cast<int>( it.get_contents().size() );
+                                        break;
+                                    }
+                                }
+                                const bool ok = !uid.empty() &&
+                                                owner == "your_followers" &&
+                                                ammo == "556" && remaining == 7 &&
+                                                contents > 0;
+                                mp_inv_log( string_format(
+                                                "test look item contents uid=%s owner=%s "
+                                                "ammo=%s remaining=%d contents=%d ok=%d",
+                                                uid.c_str(), owner.c_str(), ammo.c_str(),
+                                                remaining, contents, ok ? 1 : 0 ) );
+                                mp_cursor = mp_cursor_mode::none;
+                                mp_cursor_dx = 0;
+                                mp_cursor_dy = 0;
+                                ++mp_lic_phase;
                                 sent = true;
                             } else {
                                 sent = false;
