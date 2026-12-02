@@ -16,9 +16,9 @@
 
 **Статус плана:** active
 **Последнее обновление:** 2026-12-02
-**Публикация:** обычные коммиты и теги можно заливать на GitHub. GitHub
-Release / zip-архив не публиковать до полной играбельной версии без
-значительных багов; zip — только после финальной приёмки.
+**Публикация:** обычные коммиты и теги заливаются на GitHub. GitHub Release
+с zip-архивом публикуется по явному запросу пользователя (первый такой
+релиз — `ddamp-v4.0a-377`, Windows x64); без запроса релизы не публиковать.
 **Текущая оценка B:** ~45–50% архитектуры (P0+P1 закрыты), ~30–35%
 «нативного UI как в одиночке», ~70–75% играбельного vertical slice на
 тестовом полигоне.
@@ -588,6 +588,7 @@ JSON/mapgen:
 | 2026-12-02 | ddamp-v4.0a-375 | P2-4/P2-9: full vehicle-object checksum + real extra-vehicle test. The VEHICLE_JSON frame now carries a hash of the whole vehicle object (parts, mounts, damage, ammo, attached tools); the client compares it after deserializing. `test_vehicle_extra` spawns a bicycle 2 tiles away (not under the avatar) so the mirror must create an extra object, and the test asserts `already=0` + hash match. | build K610; client `vehicle json: parts=11 ... hash=71481c03fd5fe13b/71481c03fd5fe13b ok=1`; `test vehicle mirror pos=71,60 parts=11 already=0 hash=... ok=1` |
 | 2026-12-02 | ddamp-v4.0a-376 | P3-13: tool attach through the client. The vehicle menu row is a `client_action`; the client picks a tool and sends `vehicle_tool_attach` with its `mp_uid`, the host searches the whole carried tree (not just top-level `inv_dump()`), validates the toolkit and allowed types, removes the item and attaches it. The test fixture puts the tool into the avatar's backpack, then checks the host tool count. | build K616; host `test tool attach fixture items=1->2 found=1 uid=8042`; `vehicle tool attach sid=1 part=24 uid=8042 tools=1 ok=1`; client `tool attach: candidate type=mp_test_tool uid=8042` → `action: tool attach part=24 uid=8042`; no errors |
 | 2026-12-02 | ddamp-v4.0a-377 | P2-4: extra vehicle lifecycle. The client tracks when each extra vehicle object was last seen in the vpart cache (`mp_extra_vehicle_seen`, `mp_extra_vehicle_gen`) and prunes objects whose parts are absent for more than `MP_EXTRA_VEHICLE_TTL=3` snapshots; extras overlapping the primary vehicle under the avatar are dropped immediately, and a repeated `VEHICLE_JSON` for an already attached extra replaces it with the fresh object instead of ignoring it. Added host intent `test_vehicle_extra_destroy` and client test action `vehicle_extra_ttl`. | build K617; host `test vehicle extra ... parts=11`; `test vehicle extra destroy ... ok=1 parts=11`; client `vehicle json ... hash=... ok=1`; `test vehicle extra ttl pre ... ok=1`; `test vehicle extra ttl pos=65,67 was=11 present=0 extras=0 ok=1`; `vehicle_mirror` regression PASS (parts=11, already=0, hash match); `mirror_hash` regression PASS (`host=a6186ad13f993feb client=a6186ad13f993feb ok=1`) |
+| 2026-12-02 | ddamp-v4.0a-377 | Release: published the Windows x64 archive on user request — `Cataclysm-DDA-NetPlay-v4.0a-377-win64.zip` (197,922,034 bytes, 9758 entries, 44 languages, no `config`/`save`/`cache`), GitHub asset digest matches the local SHA256. | zip `d8dfab87febab8c5c9950f8c7bfe4cfac138f6071f9cc8556e75b1b323f5c061`; `7z t` OK; release https://github.com/WerewolfieMod/CDDA_NetPlay/releases/tag/ddamp-v4.0a-377 |
 | 2026-11-29 | ddamp-v4.0a-355 | P7-4/P8-1: reconnect/multi-client harness + тест-фиксы. Host логирует `avatar resume nick=... id=...`; клиентский test-action `multiclient` трижды шлёт verify; `reconnect`-раннер убивает клиента и поднимает нового с тем же ником; item_menu получил `DDA_MP_TEST_ITEM_MENU_ACTION=f`; npc/dialogue/computer используют явный `examine_at 1,1`; восстановлены env `UTILITY/SPAWN_CAR/PROMPT_UILIST_RET/VEHICLE_MENU/TURRET` для фикстур | сборка K499; item_menu PASS `ok=1`; npc PASS `swapped=1`; computer PASS (`computer select=0 action=25 options=1`, one-shot); dialogue PASS (`dialogue prompt n=1 responses=8`); workbench PASS (`workbench menu row 0..3`); turret reload PASS (`ok=1`, `mag=1 ammo=10`); reconnect PASS (`avatar create nick=player` → kill A → `avatar resume nick=player id=5 sid=2`, B mirror/panels applied); multi-client PASS (5× `ok=1 sessions=2 avatars=2 alive=2`, sid=1 player_a и sid=2 player_b) |
 
 ### 9.3. Что протестировано
@@ -690,6 +691,7 @@ JSON/mapgen:
 | 2026-12-02 | P2-4 | On-demand full vehicle object | host env `DDA_MP_TEST_SPAWN_CAR=1`; host `vehicle json ... found=1 bytes=41375`; client `test vehicle mirror pos=66,65 parts=91 ok=1` | PASS |
 | 2026-12-02 | P2-4/P2-9 | Extra vehicle + full-object hash | host `test vehicle extra ... parts=11`; client `already=0`, `vehicle json parts=11 hash=71481c03fd5fe13b/71481c03fd5fe13b ok=1`, `test vehicle mirror ... parts=11 ok=1` | PASS |
 | 2026-12-02 | P2-4 | Extra vehicle TTL/invalidation | host `test vehicle extra ... parts=11`, `test vehicle extra destroy ... ok=1 parts=11`; client `test vehicle extra ttl pre ... ok=1`, `test vehicle extra ttl pos=65,67 was=11 present=0 extras=0 ok=1`; `vehicle_mirror` regression PASS (parts=11, already=0, hash match); `mirror_hash` regression PASS (`host=a6186ad13f993feb client=a6186ad13f993feb ok=1`) | PASS |
+| 2026-12-02 | Release | Windows x64 archive published | `Cataclysm-DDA-NetPlay-v4.0a-377-win64.zip`: 197,922,034 bytes, 9758 entries, 44 languages, no `config`/`save`/`cache`; `7z t` OK; GitHub asset digest `sha256:d8dfab87febab8c5c9950f8c7bfe4cfac138f6071f9cc8556e75b1b323f5c061` matches local | PASS |
 
 ### 9.4. Следующие задачи
 
