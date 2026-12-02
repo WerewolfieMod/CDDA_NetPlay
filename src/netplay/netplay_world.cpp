@@ -12699,6 +12699,66 @@ static bool mp_cmd_item_json( const netplay::intent_request &in )
     return true;
 }
 
+static bool mp_cmd_test_vehicle_extra( const netplay::intent_request &in )
+{
+    // DDA MP v4.0a-375: spawn a car in the avatar's view but not under it, so
+    // the client must create an extra on-demand vehicle object.
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr ) {
+        return true;
+    }
+    g->mp_anchor_map_on( *av, true );
+    map &here = get_map();
+    // Fixed offset: the test client requests this exact tile. A human run
+    // uses the look panel instead.
+    static const point offsets[] = { { 2, 0 } };
+    vehicle *veh = nullptr;
+    tripoint_bub_ms spawn = av->pos_bub();
+    for( const point &off : offsets ) {
+        const tripoint_bub_ms p = av->pos_bub() + tripoint_rel_ms( off.x, off.y, 0 );
+        if( !here.inbounds( p ) || here.veh_at( p ) || !av->sees( here, p ) ) {
+            continue;
+        }
+        veh = here.add_vehicle( vproto_id( "bicycle" ), p, 0_degrees, 0,
+                                veh_spawn_status::PRISTINE, false, true );
+        if( veh != nullptr && here.veh_at( av->pos_bub() ) ) {
+            // The hull must not underlap the avatar, otherwise the normal
+            // session-vehicle mirror already covers it.
+            here.destroy_vehicle( veh );
+            veh = nullptr;
+            continue;
+        }
+        if( veh != nullptr ) {
+            spawn = p;
+            break;
+        }
+    }
+    if( veh != nullptr ) {
+        // Test fixture: make the spawned hull visible even if the room's
+        // light cache says otherwise, so the client receives live vparts.
+        auto &vc = here.access_cache( av->posz() ).visibility_cache;
+        for( int i = 0; i < veh->part_count(); ++i ) {
+            const tripoint_bub_ms pp = veh->bub_part_pos( here, veh->part( i ) );
+            if( here.inbounds( pp ) ) {
+                vc[pp.x()][pp.y()] = lit_level::LIT;
+            }
+        }
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test vehicle extra sid=%d pos=%d,%d ok=%d parts=%d\n",
+                      in.sid, spawn.x(), spawn.y(), veh != nullptr ? 1 : 0,
+                      veh != nullptr ? veh->part_count() : 0 );
+        std::fclose( f );
+    }
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    av_mark_acted( in.sid );
+    av_send_status( in.sid );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
 static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
 {
     // DDA MP v4.0a-371: one zombie with non-default HP/effect and one NPC
@@ -12779,6 +12839,26 @@ static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
     return true;
 }
 
+static uint64_t mp_vehicle_object_hash( const vehicle &veh )
+{
+    uint64_t h = 1469598103934665603ULL;
+    mp_hash_u64( h, static_cast<uint64_t>( veh.part_count() ) );
+    for( int i = 0; i < veh.part_count(); ++i ) {
+        const vehicle_part &p = veh.part( i );
+        mp_hash_str( h, p.info().id.str() );
+        mp_hash_u64( h, static_cast<uint64_t>( p.mount.x() ) );
+        mp_hash_u64( h, static_cast<uint64_t>( p.mount.y() ) );
+        mp_hash_u64( h, static_cast<uint64_t>( p.damage() ) );
+        mp_hash_u64( h, static_cast<uint64_t>( p.ammo_remaining() ) );
+        const std::vector<item> &tools = veh.get_tools( p );
+        mp_hash_u64( h, static_cast<uint64_t>( tools.size() ) );
+        for( const item &tool : tools ) {
+            mp_hash_str( h, tool.typeId().str() );
+        }
+    }
+    return h;
+}
+
 static bool mp_cmd_vehicle_json( const netplay::intent_request &in )
 {
     npc *av = av_session_npc( in.sid );
@@ -12794,6 +12874,7 @@ static bool mp_cmd_vehicle_json( const netplay::intent_request &in )
     bool found = false;
     std::string json;
     tripoint_abs_ms veh_abs = tripoint_abs_ms::zero;
+    uint64_t veh_hash = 0;
     if( here.inbounds( p ) ) {
         if( const optional_vpart_position vp = here.veh_at( p ) ) {
             vehicle &veh = vp->vehicle();
@@ -12803,14 +12884,17 @@ static bool mp_cmd_vehicle_json( const netplay::intent_request &in )
             json = os.str();
             veh_abs = veh.pos_abs();
             found = true;
-            netplay::host_send_vehicle_json_to_sid( in.sid, veh_abs, av->pos_abs(), json );
+            veh_hash = mp_vehicle_object_hash( veh );
+            netplay::host_send_vehicle_json_to_sid( in.sid, veh_abs, av->pos_abs(),
+                                                    veh_hash, json );
         }
     }
     if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
         std::fprintf( f,
-                      "vehicle json sid=%d pos=%d,%d found=%d veh=%d,%d bytes=%zu\n",
+                      "vehicle json sid=%d pos=%d,%d found=%d veh=%d,%d bytes=%zu "
+                      "hash=%llx\n",
                       in.sid, p.x(), p.y(), found ? 1 : 0, veh_abs.x(), veh_abs.y(),
-                      json.size() );
+                      json.size(), static_cast<unsigned long long>( veh_hash ) );
         std::fclose( f );
     }
     if( !netplay::host_avatar_keys_pending() ) {
@@ -14007,6 +14091,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "test_item_contents", mp_cmd_test_item_contents );
         r.emplace( "item_json", mp_cmd_item_json );
         r.emplace( "vehicle_json", mp_cmd_vehicle_json );
+        r.emplace( "test_vehicle_extra", mp_cmd_test_vehicle_extra );
         r.emplace( "test_creature_state", mp_cmd_test_creature_state );
         r.emplace( "test_multiclient_verify", mp_cmd_test_multiclient_verify );
         r.emplace( "grab", mp_cmd_grab );

@@ -698,14 +698,15 @@ bool host_send_character_json_to_sid( int sid, const std::string &json );
 bool host_send_item_json_to_sid( int sid, const std::string &uid, const std::string &json );
 /// DDA MP v4.0a-374: send one visible vehicle's full JSON on demand.
 bool host_send_vehicle_json_to_sid( int sid, const tripoint_abs_ms &veh,
-                                    const tripoint_abs_ms &viewer, const std::string &json );
+                                    const tripoint_abs_ms &viewer, uint64_t hash,
+                                    const std::string &json );
 /// Latest serialized session avatar (client side).
 bool client_character_json( std::string &out );
 /// Take one on-demand item JSON response (uid + json), if any.
 bool client_take_item_json( std::string &uid, std::string &json );
 /// Take one on-demand vehicle JSON response, if any.
 bool client_take_vehicle_json( tripoint_abs_ms &veh, tripoint_abs_ms &viewer,
-                               std::string &json );
+                               uint64_t &hash, std::string &json );
 /// DDA MP v4.0a-9: send the host-rendered sidebar (colour cells) to a session.
 bool host_send_sidebar_to_sid( int sid, const sidebar_frame &sb );
 /// DDA MP v4.0a-147: send the host's panel_manager layout (json) to a session.

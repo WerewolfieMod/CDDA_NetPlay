@@ -6976,6 +6976,29 @@ static void mp_native_apply_item_json()
  * real vehicles, so native veh_at/look/examine can inspect them. */
 static std::map<tripoint_abs_sm, std::vector<vehicle *>> mp_extra_vehicles;
 static std::map<tripoint_abs_ms, std::chrono::steady_clock::time_point> mp_vehicle_json_requests;
+static uint64_t mp_last_vehicle_hash_host = 0;
+static uint64_t mp_last_vehicle_hash_client = 0;
+static bool mp_last_vehicle_hash_ok = false;
+
+static uint64_t mp_vehicle_mirror_hash( const vehicle &veh )
+{
+    uint64_t h = 1469598103934665603ULL;
+    mp_mirror_hash_u64( h, static_cast<uint64_t>( veh.part_count() ) );
+    for( int i = 0; i < veh.part_count(); ++i ) {
+        const vehicle_part &p = veh.part( i );
+        mp_mirror_hash_str( h, p.info().id.str() );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( p.mount.x() ) );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( p.mount.y() ) );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( p.damage() ) );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( p.ammo_remaining() ) );
+        const std::vector<item> &tools = veh.get_tools( p );
+        mp_mirror_hash_u64( h, static_cast<uint64_t>( tools.size() ) );
+        for( const item &tool : tools ) {
+            mp_mirror_hash_str( h, tool.typeId().str() );
+        }
+    }
+    return h;
+}
 
 static void mp_clear_extra_vehicles()
 {
@@ -6996,7 +7019,7 @@ static void mp_clear_extra_vehicles()
 
 static void mp_attach_extra_vehicle( const tripoint_abs_ms &host_veh,
                                      const tripoint_abs_ms &host_viewer,
-                                     const std::string &json )
+                                     uint64_t host_hash, const std::string &json )
 {
     const tripoint_abs_ms mirror_abs =
         get_avatar().pos_abs() + ( host_veh - host_viewer );
@@ -7033,10 +7056,17 @@ static void mp_attach_extra_vehicle( const tripoint_abs_ms &host_veh,
         mp_extra_vehicles[vsm].push_back( ptr );
         get_map().clear_vehicle_level_caches();
         get_map().add_vehicle_to_cache( ptr );
+        mp_last_vehicle_hash_host = host_hash;
+        mp_last_vehicle_hash_client = mp_vehicle_mirror_hash( *ptr );
+        mp_last_vehicle_hash_ok = host_hash == 0 ||
+                                  host_hash == mp_last_vehicle_hash_client;
         mp_inv_log( string_format(
-                        "vehicle json: parts=%d pos=%d,%d z%d",
+                        "vehicle json: parts=%d pos=%d,%d z%d hash=%llx/%llx ok=%d",
                         ptr->part_count(), mirror_abs.x(), mirror_abs.y(),
-                        mirror_abs.z() ) );
+                        mirror_abs.z(),
+                        static_cast<unsigned long long>( mp_last_vehicle_hash_host ),
+                        static_cast<unsigned long long>( mp_last_vehicle_hash_client ),
+                        mp_last_vehicle_hash_ok ? 1 : 0 ) );
     } catch( const std::exception &err ) {
         mp_inv_log( std::string( "vehicle json error " ) + err.what() );
     } catch( ... ) {
@@ -7048,9 +7078,10 @@ static void mp_native_apply_vehicle_json_responses()
 {
     tripoint_abs_ms veh;
     tripoint_abs_ms viewer;
+    uint64_t hash = 0;
     std::string json;
-    while( netplay::client_take_vehicle_json( veh, viewer, json ) ) {
-        mp_attach_extra_vehicle( veh, viewer, json );
+    while( netplay::client_take_vehicle_json( veh, viewer, hash, json ) ) {
+        mp_attach_extra_vehicle( veh, viewer, hash, json );
     }
 }
 
@@ -12461,9 +12492,10 @@ void run_view_loop()
                         static int mp_vm_dx = 0;
                         static int mp_vm_dy = 0;
                         static int mp_vm_dz = 0;
+                        static bool mp_vm_already = false;
                         if( mp_vm_phase == 0 ) {
                             mp_vm_t0 = std::chrono::steady_clock::now();
-                            netplay::client_send_intent( "test_vehicle_refuel", 0, {} );
+                            netplay::client_send_intent( "test_vehicle_extra", 0, {} );
                             mp_inv_log( "test: vehicle mirror spawn" );
                             ++mp_vm_phase;
                             sent = false;
@@ -12472,31 +12504,23 @@ void run_view_loop()
                                 std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - mp_vm_t0 ).count();
                             if( mp_vm_phase == 1 && mp_vm_ms > 3000 ) {
-                                const tripoint_abs_ms host_av(
-                                    snap.origin_x - snap.view_dx,
-                                    snap.origin_y - snap.view_dy, snap.origin_z );
-                                bool got = false;
-                                for( const snapshot::vehicle_part_frame &vp :
-                                     snap.vehicle_parts ) {
-                                    if( vp.memory ) {
-                                        continue;
-                                    }
-                                    mp_vm_dx = vp.ax - host_av.x();
-                                    mp_vm_dy = vp.ay - host_av.y();
-                                    mp_vm_dz = vp.az - host_av.z();
-                                    got = true;
-                                    break;
-                                }
-                                if( got ) {
-                                    netplay::client_send_intent(
-                                        "vehicle_json", 0,
-                                        { mp_vm_dx, mp_vm_dy, mp_vm_dz } );
-                                    mp_inv_log( string_format(
-                                                    "test: vehicle mirror request %d,%d,%d",
-                                                    mp_vm_dx, mp_vm_dy, mp_vm_dz ) );
-                                } else {
-                                    mp_inv_log( "test: vehicle mirror no vparts" );
-                                }
+                                // test_vehicle_extra spawns the bicycle here.
+                                mp_vm_dx = 2;
+                                mp_vm_dy = 0;
+                                mp_vm_dz = 0;
+                                const tripoint_bub_ms bp =
+                                    get_avatar().pos_bub() +
+                                    tripoint_rel_ms( mp_vm_dx, mp_vm_dy, mp_vm_dz );
+                                mp_vm_already = get_map().inbounds( bp ) &&
+                                                get_map().veh_at( bp ).has_value();
+                                netplay::client_send_intent(
+                                    "vehicle_json", 0,
+                                    { mp_vm_dx, mp_vm_dy, mp_vm_dz } );
+                                mp_inv_log( string_format(
+                                                "test: vehicle mirror request %d,%d,%d "
+                                                "already=%d",
+                                                mp_vm_dx, mp_vm_dy, mp_vm_dz,
+                                                mp_vm_already ? 1 : 0 ) );
                                 ++mp_vm_phase;
                                 sent = false;
                             } else if( mp_vm_phase == 2 && mp_vm_ms > 6000 ) {
@@ -12512,10 +12536,20 @@ void run_view_loop()
                                         found = true;
                                     }
                                 }
-                                const bool ok = found && parts > 0;
+                                const bool hash_ok = mp_last_vehicle_hash_host == 0 ||
+                                                     mp_last_vehicle_hash_ok;
+                                const bool ok = found && parts > 0 &&
+                                                !mp_vm_already && hash_ok;
                                 mp_inv_log( string_format(
-                                                "test vehicle mirror pos=%d,%d parts=%d ok=%d",
-                                                p.x(), p.y(), parts, ok ? 1 : 0 ) );
+                                                "test vehicle mirror pos=%d,%d parts=%d "
+                                                "already=%d hash=%llx/%llx ok=%d",
+                                                p.x(), p.y(), parts,
+                                                mp_vm_already ? 1 : 0,
+                                                static_cast<unsigned long long>(
+                                                    mp_last_vehicle_hash_host ),
+                                                static_cast<unsigned long long>(
+                                                    mp_last_vehicle_hash_client ),
+                                                ok ? 1 : 0 ) );
                                 ++mp_vm_phase;
                                 sent = true;
                             } else {

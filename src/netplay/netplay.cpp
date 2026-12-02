@@ -68,7 +68,7 @@ namespace netplay
 static_assert( sizeof( socket_t ) == 8, "socket_t width" );
 
 /// DDA MP v4.0a-326: bumped with the data-manifest handshake.
-static constexpr const char *NETPLAY_VERSION = "4.0a-374";
+static constexpr const char *NETPLAY_VERSION = "4.0a-375";
 
 std::string data_manifest_hash()
 {
@@ -433,6 +433,7 @@ struct netplay_state {
     struct vehicle_json_response {
         tripoint_abs_ms veh = tripoint_abs_ms::zero;
         tripoint_abs_ms viewer = tripoint_abs_ms::zero;
+        uint64_t hash = 0;
         std::string json;
     };
     std::mutex vehicle_json_mutex;
@@ -3990,7 +3991,8 @@ bool host_send_item_json_to_sid( int sid, const std::string &uid, const std::str
 }
 
 bool host_send_vehicle_json_to_sid( int sid, const tripoint_abs_ms &veh,
-                                    const tripoint_abs_ms &viewer, const std::string &json )
+                                    const tripoint_abs_ms &viewer, uint64_t hash,
+                                    const std::string &json )
 {
     std::lock_guard<std::mutex> lk( state.sessions_mutex );
     const auto it = state.id2sock.find( sid );
@@ -4004,6 +4006,8 @@ bool host_send_vehicle_json_to_sid( int sid, const tripoint_abs_ms &veh,
     put_i32( p, viewer.x() );
     put_i32( p, viewer.y() );
     put_i32( p, viewer.z() );
+    put_u32( p, static_cast<uint32_t>( hash & 0xFFFFFFFFu ) );
+    put_u32( p, static_cast<uint32_t>( hash >> 32 ) );
     put_str( p, json );
     if( !send_all( it->second, encode_frame( frame::VEHICLE_JSON, p ) ) ) {
         close_socket( it->second );
@@ -4613,6 +4617,9 @@ static void client_run( socket_t sock )
             const int view_z = r.get_i32();
             vr.veh = tripoint_abs_ms( veh_x, veh_y, veh_z );
             vr.viewer = tripoint_abs_ms( view_x, view_y, view_z );
+            const uint64_t hash_low = r.get_u32();
+            const uint64_t hash_high = r.get_u32();
+            vr.hash = hash_low | ( hash_high << 32 );
             vr.json = r.get_str();
             if( r.ok && !vr.json.empty() ) {
                 std::lock_guard<std::mutex> lk( state.vehicle_json_mutex );
@@ -5198,7 +5205,7 @@ bool client_take_item_json( std::string &uid, std::string &json )
 }
 
 bool client_take_vehicle_json( tripoint_abs_ms &veh, tripoint_abs_ms &viewer,
-                               std::string &json )
+                               uint64_t &hash, std::string &json )
 {
     std::lock_guard<std::mutex> lk( state.vehicle_json_mutex );
     if( state.vehicle_json_queue.empty() ) {
@@ -5206,6 +5213,7 @@ bool client_take_vehicle_json( tripoint_abs_ms &veh, tripoint_abs_ms &viewer,
     }
     veh = state.vehicle_json_queue.front().veh;
     viewer = state.vehicle_json_queue.front().viewer;
+    hash = state.vehicle_json_queue.front().hash;
     json = std::move( state.vehicle_json_queue.front().json );
     state.vehicle_json_queue.pop_front();
     return true;
