@@ -4540,7 +4540,16 @@ static void av_send_status( int sid )
             std::ostringstream os;
             JsonOut js( os );
             av->serialize( js );
-            netplay::host_send_character_json_to_sid( sid, os.str() );
+            const std::string char_json = os.str();
+            if( std::getenv( "DDA_MP_TEST_TOOL_ATTACH" ) != nullptr &&
+                char_json.find( "mp_test_tool" ) != std::string::npos ) {
+                if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                    std::fprintf( f, "status char json sid=%d bytes=%d has_tool=1\n",
+                                  sid, static_cast<int>( char_json.size() ) );
+                    std::fclose( f );
+                }
+            }
+            netplay::host_send_character_json_to_sid( sid, char_json );
         }
     }
     mp_diag_mark( "status-info", sid );
@@ -8360,17 +8369,53 @@ static void mp_test_spawn_car( npc &av, bool damaged = false )
             if( station_idx >= 0 ) {
                 if( mp_veh_tool_test ) {
                     item test_tool( itype_id( "mp_test_tool" ) );
-                    test_tool.invlet = 'T';
-                    veh->attach_tool( station_idx, test_tool );
+                    if( std::getenv( "DDA_MP_TEST_TOOL_ATTACH" ) != nullptr ) {
+                        // Leave the station empty and put the tool in the
+                        // avatar inventory so the attach row is enabled.
+                        auto count_items = []( const npc & who ) {
+                            int n = 0;
+                            who.visit_items( [&]( const item_location &cand ) {
+                                if( cand ) {
+                                    ++n;
+                                }
+                                return VisitResponse::NEXT;
+                            } );
+                            return n;
+                        };
+                        const int inv_before = count_items( av );
+                        av.i_add( test_tool );
+                        mp_tag_character_items( av );
+                        bool tool_found = false;
+                        std::string tool_uid;
+                        av.visit_items( [&]( const item_location &cand ) {
+                            if( cand && cand->typeId() == itype_id( "mp_test_tool" ) ) {
+                                tool_found = true;
+                                tool_uid = cand->get_var( "mp_uid", std::string() );
+                            }
+                            return VisitResponse::NEXT;
+                        } );
+                        if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                            std::fprintf( f,
+                                          "test tool attach fixture items=%d->%d found=%d uid=%s\n",
+                                          inv_before, count_items( av ), tool_found ? 1 : 0,
+                                          tool_uid.c_str() );
+                            std::fclose( f );
+                        }
+                    } else {
+                        test_tool.invlet = 'T';
+                        veh->attach_tool( station_idx, test_tool );
+                    }
                 }
                 // Keep the avatar on the vehicle origin (the mirror is
                 // streamed for the vehicle under it); the station is the
                 // adjacent tile the client examine prefers.
                 av.setpos( here, veh->bub_part_pos( here, veh->part( 0 ) ), false );
                 if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
-                    std::fprintf( f, "test station part=%d mount=%d,%d tool=%s\n",
+                    std::fprintf( f,
+                                  "test station part=%d mount=%d,%d tool=%s attach=%d\n",
                                   station_idx, station_mount.x(), station_mount.y(),
-                                  mp_veh_tool_test ? "mp_test_tool" : "workbench" );
+                                  mp_veh_tool_test ? "mp_test_tool" : "workbench",
+                                  std::getenv( "DDA_MP_TEST_TOOL_ATTACH" ) != nullptr ? 1 : 0 );
                     std::fclose( f );
                 }
             }
@@ -9777,6 +9822,79 @@ static bool mp_cmd_vehicle_use_tool( const netplay::intent_request &in )
         if( av_move_pool[in.sid] <= 0 ) {
             av_mark_acted( in.sid );
         }
+    }
+    av_send_status( in.sid );
+    av_send_session_picture( in.sid, av->pos_bub(), av );
+    if( !netplay::host_avatar_keys_pending() ) {
+        g->mp_anchor_map_on( get_avatar() );
+    }
+    return true;
+}
+
+static bool mp_cmd_vehicle_tool_attach( const netplay::intent_request &in )
+{
+    npc *av = av_session_npc( in.sid );
+    if( av == nullptr || in.data.empty() || in.args.size() < 3 ) {
+        return true;
+    }
+    map &here = get_map();
+    const tripoint_bub_ms p = av->pos_bub() +
+                              tripoint_rel_ms( in.args[1], in.args[2], 0 );
+    const optional_vpart_position vp = here.veh_at( p );
+    if( !vp ) {
+        netplay::host_send_event_to_sid(
+            in.sid, netplay::fork_text( "There is no vehicle there." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    vehicle &veh = vp->vehicle();
+    const int part_idx = in.args[0];
+    if( part_idx < 0 || part_idx >= veh.part_count() ) {
+        return true;
+    }
+    const vehicle_part &vp_target = veh.part( part_idx );
+    if( !vp_target.info().toolkit_info ) {
+        netplay::host_send_event_to_sid(
+            in.sid, netplay::fork_text( "That vehicle part cannot hold tools." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    // The tool may sit in a pocket inside a worn container; walk the whole
+    // carried tree instead of only the top-level inv_dump() rows.
+    const item *found = nullptr;
+    av->visit_items( [&]( const item_location &cand ) {
+        if( cand && cand->get_var( "mp_uid", std::string() ) == in.data ) {
+            found = cand.get_item();
+            return VisitResponse::ABORT;
+        }
+        return VisitResponse::NEXT;
+    } );
+    if( found == nullptr ) {
+        netplay::host_send_event_to_sid(
+            in.sid, netplay::fork_text( "That tool is no longer in your inventory." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    std::set<itype_id> allowed_types = vp_target.info().toolkit_info->allowed_types;
+    for( const std::pair<const item, int> &pair : veh.prepare_tools( here, vp_target ) ) {
+        allowed_types.erase( pair.first.typeId() ); // one tool of each kind max
+    }
+    if( allowed_types.count( found->typeId() ) == 0 ) {
+        netplay::host_send_event_to_sid(
+            in.sid, netplay::fork_text( "That tool cannot be attached there." ),
+            static_cast<int>( m_info ) );
+        return true;
+    }
+    item attached = *found;
+    av->i_rem( found );
+    veh.attach_tool( part_idx, attached );
+    veh.invalidate_mass();
+    av->invalidate_crafting_inventory();
+    const int tool_count = static_cast<int>( veh.get_tools( veh.part( part_idx ) ).size() );
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "vehicle tool attach sid=%d part=%d uid=%s tools=%d ok=1\n",
+                      in.sid, part_idx, in.data.c_str(), tool_count );
+        std::fclose( f );
     }
     av_send_status( in.sid );
     av_send_session_picture( in.sid, av->pos_bub(), av );
@@ -14017,6 +14135,7 @@ std::unordered_map<std::string, mp_intent_handler> &mp_intent_registry()
         r.emplace( "vehicle_menu_here", mp_cmd_vehicle_menu_here );
         r.emplace( "examine_at", mp_cmd_examine_at );
         r.emplace( "vehicle_use_tool", mp_cmd_vehicle_use_tool );
+        r.emplace( "vehicle_tool_attach", mp_cmd_vehicle_tool_attach );
         r.emplace( "vehicle_smart_engine", mp_cmd_vehicle_smart_engine );
         r.emplace( "vehicle_turret_reload", mp_cmd_vehicle_turret_reload );
         r.emplace( "vehicle_turret_fire", mp_cmd_vehicle_turret_fire );

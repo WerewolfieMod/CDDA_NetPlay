@@ -4764,6 +4764,78 @@ static void mp_run_vehicle_autopilot_menu()
     }
 }
 
+static void mp_run_vehicle_tool_attach( int part_idx )
+{
+    const std::optional<tripoint_bub_ms> t = mp_action_target();
+    if( !t ) {
+        mp_inv_log( "tool attach: no vehicle target" );
+        return;
+    }
+    const optional_vpart_position vp = get_map().veh_at( *t );
+    if( !vp ) {
+        mp_inv_log( "tool attach: no vehicle mirror" );
+        return;
+    }
+    vehicle &veh = vp->vehicle();
+    if( part_idx < 0 || part_idx >= veh.part_count() ) {
+        mp_inv_log( "tool attach: bad part index" );
+        return;
+    }
+    vehicle_part &part = veh.part( part_idx );
+    if( !part.info().toolkit_info ) {
+        mp_inv_log( "tool attach: part is not a toolkit" );
+        return;
+    }
+    std::set<itype_id> allowed = part.info().toolkit_info->allowed_types;
+    for( const std::pair<const item, int> &pair : veh.prepare_tools( get_map(), part ) ) {
+        allowed.erase( pair.first.typeId() );
+    }
+    item_location loc;
+    if( std::getenv( "DDA_MP_TEST_TOOL_ATTACH" ) != nullptr ) {
+        std::string allowed_names;
+        for( const itype_id &tid : allowed ) {
+            allowed_names += tid.str() + ",";
+        }
+        mp_inv_log( string_format( "tool attach: allowed=%d [%s] top=%d",
+                                   static_cast<int>( allowed.size() ),
+                                   allowed_names.c_str(),
+                                   static_cast<int>( get_avatar().inv_dump().size() ) ) );
+        // inv_dump() only lists top-level worn items; tools usually live in a
+        // pocket, so search the whole carried tree and keep the real
+        // item_location the native menu would have returned.
+        get_avatar().visit_items( [&]( const item_location &cand ) {
+            if( !cand ) {
+                return VisitResponse::NEXT;
+            }
+            const std::string iuid = cand->get_var( "mp_uid", std::string() );
+            if( allowed.count( cand->typeId() ) > 0 ) {
+                mp_inv_log( string_format( "tool attach: candidate type=%s uid=%s",
+                                           cand->typeId().str(), iuid.c_str() ) );
+            }
+            if( allowed.count( cand->typeId() ) > 0 && !iuid.empty() ) {
+                loc = cand;
+                return VisitResponse::ABORT;
+            }
+            return VisitResponse::NEXT;
+        } );
+    } else {
+        loc = game_menus::inv::veh_tool_attach( get_avatar(), part.name(), allowed );
+    }
+    if( !loc ) {
+        mp_inv_log( "tool attach: cancelled" );
+        return;
+    }
+    const std::string uid = loc->get_var( "mp_uid", std::string() );
+    if( uid.empty() ) {
+        mp_inv_log( "tool attach: item has no mp_uid" );
+        return;
+    }
+    const tripoint_bub_ms av = get_avatar().pos_bub();
+    netplay::client_send_intent( "vehicle_tool_attach", 0,
+                                 { part_idx, t->x() - av.x(), t->y() - av.y() }, uid );
+    mp_inv_log( string_format( "action: tool attach part=%d uid=%s", part_idx, uid.c_str() ) );
+}
+
 static void mp_run_vehicle_menu( const std::string &payload )
 {
     int generation = 0;
@@ -4936,6 +5008,9 @@ static void mp_run_vehicle_menu( const std::string &payload )
                 const std::string mp_tool = client_actions[i].substr( 9 );
                 netplay::client_send_intent( "vehicle_use_tool", 0, {}, mp_tool );
                 mp_inv_log( "action: use_tool " + mp_tool );
+            } else if( client_actions[i].rfind( "tool_attach:", 0 ) == 0 ) {
+                mp_run_vehicle_tool_attach(
+                    std::atoi( client_actions[i].substr( 12 ).c_str() ) );
             } else {
                 netplay::client_send_intent( "vehicle_menu_select", 0, { generation, i } );
             }
@@ -5014,6 +5089,8 @@ static void mp_run_vehicle_menu( const std::string &payload )
             const std::string mp_tool = ca.substr( 9 );
             netplay::client_send_intent( "vehicle_use_tool", 0, {}, mp_tool );
             mp_inv_log( "action: use_tool " + mp_tool );
+        } else if( ca.rfind( "tool_attach:", 0 ) == 0 ) {
+            mp_run_vehicle_tool_attach( std::atoi( ca.substr( 12 ).c_str() ) );
         } else {
             netplay::client_send_intent( "vehicle_menu_select", 0, { generation, menu.ret } );
         }

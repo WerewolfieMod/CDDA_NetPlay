@@ -2967,6 +2967,7 @@ void vehicle::build_interact_menu( veh_menu &menu, map *here, const tripoint_bub
 
         menu.add( string_format( _( "Attach a tool to %s" ), vp_name ) )
         .skip_locked_check( true )
+        .client_action( "tool_attach:" + std::to_string( vp_idx ) )
         .on_submit( [this, vp_idx, vp_name, here] {
             Character &you = get_player_character();
             vehicle_part &vp = part( vp_idx );
