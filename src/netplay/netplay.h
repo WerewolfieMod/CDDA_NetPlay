@@ -507,6 +507,9 @@ struct snapshot {
         int hp = 0;
         int id = 0;          // character/npc id; 0 for monsters
         uint8_t attitude = 0;
+        /// DDA MP v4.0a-378: stable per-instance sprite variant seed (monsters
+        /// have no persistent id). 0 = none / non-monster.
+        uint32_t seed = 0;
         std::string json;
     };
     std::vector<creature_frame> creatures;

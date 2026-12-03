@@ -580,6 +580,12 @@ class monster : public Creature
         bool quiet_death = false;
         bool is_dead() const;
         bool made_footstep = false;
+        // DDA MP v4.0a-378: stable per-instance sprite variant seed. Monsters
+        // have no persistent id, so cata_tiles::get_variant_seed used the heap
+        // address; a mirrored monster rebuilt from network JSON therefore
+        // changed variant every snapshot (a zombie's look flipped mid-turn).
+        // The host assigns it once and the value travels in creature_frame.
+        unsigned int mp_sprite_seed = 0;
         //if we are a nemesis monster from the 'hunted' trait
         bool is_nemesis() const;
         // If we're unique

@@ -3008,7 +3008,17 @@ unsigned int cata_tiles::get_variant_seed( const tile_type &display_tile, TILE_C
         case TILE_CATEGORY::MONSTER:
             // FIXME: add persistent id to Creature type, instead of using monster pointer address
             if( monster_override.find( tripoint_bub_ms( pos ) ) == monster_override.end() ) {
-                seed = reinterpret_cast<uintptr_t>( creatures.creature_at<monster>( pos ) );
+                const monster *mon = creatures.creature_at<monster>( pos );
+                if( mon != nullptr ) {
+                    // DDA MP v4.0a-378: netplay monsters carry the host's
+                    // stable variant seed. The pointer address changes when the
+                    // client rebuilds a mirrored monster from network JSON, so
+                    // the sprite variant flipped between snapshots.
+                    seed = mon->mp_sprite_seed != 0
+                           ? mon->mp_sprite_seed
+                           : static_cast<unsigned int>(
+                               reinterpret_cast<uintptr_t>( mon ) );
+                }
             }
             break;
         default:

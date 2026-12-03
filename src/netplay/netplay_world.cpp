@@ -809,6 +809,18 @@ static void mine_tiles( snapshot &out, avatar &u, Character *viewer, map &here,
 /* snapshot builder                                                    */
 /* ------------------------------------------------------------------ */
 
+/* DDA MP v4.0a-378: one stable sprite variant seed per monster object. The
+ * client cannot see the host's heap addresses, so the value travels in the
+ * creature frame and both screens roll the same variant. */
+static unsigned int mp_monster_sprite_seed( monster &mon )
+{
+    static unsigned int next_seed = 1;
+    if( mon.mp_sprite_seed == 0 ) {
+        mon.mp_sprite_seed = next_seed++;
+    }
+    return mon.mp_sprite_seed;
+}
+
 static bool mp_session_vehicle_pos( const npc &viewer, tripoint_bub_ms &out );
 static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
                                  npc *viewer = nullptr )
@@ -1161,6 +1173,9 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
         return std::abs( rel.x() ) <= 60 && std::abs( rel.y() ) <= 60;
     };
     for( monster &mon : g->all_monsters() ) {
+        // DDA MP v4.0a-378: give every monster a stable sprite variant seed
+        // before the visibility filter (see mp_monster_sprite_seed).
+        mp_monster_sprite_seed( mon );
         if( mon.is_dead_state() || mon.type == nullptr ||
             !here.inbounds( mon.pos_bub() ) ||
             !mp_in_frame( mon.pos_bub() ) ) {
@@ -1183,6 +1198,7 @@ static void build_host_snapshot( snapshot &out, const tripoint_bub_ms &center,
         cf.hp = mon.get_hp();
         cf.id = 0;
         cf.attitude = static_cast<uint8_t>( mon.attitude_to( mp_hash_viewer ) );
+        cf.seed = mon.mp_sprite_seed;
         cf.json = os.str();
         out.creatures.push_back( std::move( cf ) );
     }
@@ -2961,6 +2977,9 @@ static std::map<int, std::size_t> av_start_engine_msg;
 /* DDA MP v4.0a-7: session is holding an action that cannot pay until the next
  * world turn вЂ” do not retry (and re-hint) it every pump cycle. */
 static std::map<int, bool> av_waiting_for_turn;
+// Defined with the action-message helpers below; the key pump relays engine
+// lines from client movement before that section.
+static void mp_forward_new_messages( int sid, std::size_t before_generation );
 
 /* DDA MP v4.0a-272: drop bindings whose session is gone. Called from the
  * round gate and from host_game_tick even when the last session vanished, so
@@ -3040,6 +3059,32 @@ static bool av_all_acted()
             return false;
         }
     }
+    return true;
+}
+
+/* DDA MP v4.0a-378: refuse another action from a session that already spent
+ * its order. WAIT sets the pool to 0, but avatar_action::move, open_door and
+ * steering do not require positive moves, so a direction key after the order
+ * moved/opened the avatar again while the client was told to wait. Returns
+ * true when the key must be dropped; the caller only refreshes the picture. */
+static bool av_order_finished( int sid, npc &av )
+{
+    if( netplay::host_session_afk( sid ) || netplay::long_wait_active() ) {
+        return false;
+    }
+    auto pool_it = av_move_pool.find( sid );
+    if( pool_it == av_move_pool.end() ) {
+        pool_it = av_move_pool.insert( { sid, av.get_speed() } ).first;
+    }
+    if( pool_it->second > 0 ) {
+        return false;
+    }
+    if( !av_waiting_for_turn[sid] ) {
+        av_waiting_for_turn[sid] = true;
+        netplay::host_send_hover_to_sid( sid,
+                                         netplay::fork_text( "Waiting for other players..." ) );
+    }
+    av_mark_acted( sid );
     return true;
 }
 
@@ -3608,6 +3653,13 @@ void host_pump_avatar_keys()
                 const int vel_before = vp->vehicle().velocity;
                 const std::size_t mp_drive_msg_before = Messages::generation();
                 const bool mp_steering = dir_it->second.x() != 0;
+                // DDA MP v4.0a-378: steering spends the driver's moves, so a
+                // finished order must not steer the car again. Acceleration
+                // and braking stay allowed (they pass no turn).
+                if( mp_steering && av_order_finished( sk.sid, *npc_ptr ) ) {
+                    av_send_session_picture( sk.sid, npc_ptr->pos_bub(), npc_ptr.get() );
+                    break;
+                }
                 const int mp_moves_before = npc_ptr->get_moves();
                 vp->vehicle().pldrive( here, *npc_ptr, dir_it->second.x(),
                                        dir_it->second.y(), 0 );
@@ -3767,6 +3819,13 @@ void host_pump_avatar_keys()
         {
             const bool inside = !here.is_outside( npc_ptr->pos_bub() );
             if( here.open_door( *npc_ptr, dst, inside, /*check_only=*/true ) ) {
+                // DDA MP v4.0a-378: opening a door spends moves, so it is an
+                // action too; a finished order must not open another door.
+                if( av_order_finished( sk.sid, *npc_ptr ) ) {
+                    av_send_session_picture( sk.sid, npc_ptr->pos_bub(), npc_ptr.get() );
+                    break;
+                }
+                const std::size_t mp_open_msg_before = Messages::generation();
                 if( here.open_door( *npc_ptr, dst, inside, /*check_only=*/false ) ) {
                     const int mp_open_cost = to_moves<int>( 1_seconds );
                     auto pool_it = av_move_pool.find( sk.sid );
@@ -3785,6 +3844,9 @@ void host_pump_avatar_keys()
                     } else {
                         netplay::host_send_hover_to_sid( sk.sid, "" );
                     }
+                    // DDA MP v4.0a-378: engine lines from the door belong to
+                    // the client that opened it, in a shared bubble too.
+                    mp_forward_new_messages( sk.sid, mp_open_msg_before );
                     av_send_session_picture( sk.sid, npc_ptr->pos_bub(), npc_ptr.get() );
                 }
                 break;
@@ -3798,6 +3860,13 @@ void host_pump_avatar_keys()
             if( pool_it == av_move_pool.end() ) {
                 pool_it = av_move_pool.insert( { sk.sid, npc_ptr->get_speed() } ).first;
             }
+            // DDA MP v4.0a-378: avatar_action::move does not require positive
+            // moves, so without this a direction key after WAIT walked the
+            // avatar again while the host still waited for the round.
+            if( av_order_finished( sk.sid, *npc_ptr ) ) {
+                av_send_session_picture( sk.sid, npc_ptr->pos_bub(), npc_ptr.get() );
+                break;
+            }
             npc_ptr->set_moves( pool_it->second );
             const int mp_moves_before = npc_ptr->get_moves();
             const tripoint_bub_ms mp_from = npc_ptr->pos_bub();
@@ -3810,8 +3879,19 @@ void host_pump_avatar_keys()
                     mp_drag_before = drag_vp->vehicle().pos_abs();
                 }
             }
+            const std::size_t mp_walk_msg_before = Messages::generation();
             mp_prompt_scope mp_ps( sk.sid );
             const bool mp_moved = avatar_action::move( *npc_ptr, here, mp_step );
+            // DDA MP test hook: a plain global line produced by a client walk
+            // must reach that client even when both players share a bubble.
+            if( const char *test_global = std::getenv( "DDA_MP_TEST_WALK_MSG" );
+                test_global != nullptr && test_global[0] != '\0' ) {
+                add_msg( "WALKCLIENTMSG" );
+            }
+            // DDA MP v4.0a-378: relay the engine's walk lines ("You fall
+            // down!", terrain notes) to the walking client and drop them from
+            // the host's log — in a shared bubble they used to end up there.
+            mp_forward_new_messages( sk.sid, mp_walk_msg_before );
             const int mp_spent = std::max( 0, mp_moves_before - npc_ptr->get_moves() );
             pool_it->second = std::max( 0, npc_ptr->get_moves() );
             if( netplay::host_session_afk( sk.sid ) ) {
@@ -5525,6 +5605,20 @@ void host_forward_new_messages( int sid, std::size_t before_generation )
     mp_forward_new_messages( sid, before_generation );
 }
 
+/* DDA MP v4.0a-378: action handlers have many early exits (invalid rows,
+ * nothing to take, stale generation). The guard forwards the engine lines
+ * written since construction to the acting session on every exit path and
+ * removes them from the host's log, so a shared bubble behaves like a split
+ * region. */
+struct mp_msg_forward_guard {
+    int sid;
+    std::size_t before;
+    mp_msg_forward_guard( int s, std::size_t b ) : sid( s ), before( b ) {}
+    ~mp_msg_forward_guard() {
+        mp_forward_new_messages( sid, before );
+    }
+};
+
 /* DDA MP v4.0a-245: what counts as a smash target. map::bash() also smashes
  * glass items and fields, so a floor tile holding only shards must not be
  * rejected by the terrain-only is_bashable() test. */
@@ -6341,11 +6435,15 @@ void host_pump_client_actions()
                         static_cast<int>( m_info ) );
                     break;
                 }
+                const std::size_t msg_before = Messages::generation();
                 if( opening ) {
                     here.open_door( *av, *target, inside, /*check_only=*/false );
                 } else {
                     here.close_door( *target, inside, /*check_only=*/false );
                 }
+                // DDA MP v4.0a-378: engine lines from the action belong to the
+                // client, also while both players share one bubble.
+                mp_forward_new_messages( sid, msg_before );
                 // Same turn cost as the local action's activity.
                 av->set_moves( std::max( 0, av->get_moves() - to_moves<int>( 1_seconds ) ) );
                 auto cpool_it = av_move_pool.find( sid );
@@ -6417,6 +6515,10 @@ void host_pump_client_actions()
         if( !netplay::host_pop_pickup_action( psid, generation, nodes, equip, uid_data ) ) {
             break;
         }
+        // DDA MP v4.0a-378: pickup runs the engine's own take/wield/wear for
+        // the session avatar; its global lines must reach that client, not the
+        // host's log (they did while both players shared a bubble).
+        mp_msg_forward_guard mp_messages( psid, Messages::generation() );
         const auto nodes_it = av_pick_nodes.find( psid );
         if( nodes_it == av_pick_nodes.end() || generation != av_pick_gen[psid] ) {
             netplay::host_send_event_to_sid(
@@ -12961,6 +13063,9 @@ static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
             npc_ptr->set_part_hp_cur( bodypart_id( "arm_l" ), 7 );
             npc_ptr->add_effect( efftype_id( "stunned" ), 100_turns );
             npc_ptr->set_wielded_item( item( itype_id( "screwdriver" ), calendar::turn ) );
+            // Deterministic outfit: the template may already wear a backpack,
+            // so a repeated run would log bp=2 and fail the fixed expectation.
+            npc_ptr->clear_worn();
             npc_ptr->wear_item( item( itype_id( "backpack" ), calendar::turn ), false );
             npc_ptr->i_add( item( itype_id( "rock" ), calendar::turn ) );
         }
@@ -12973,12 +13078,13 @@ static bool mp_cmd_test_creature_state( const netplay::intent_request &in )
     if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
         std::fprintf( f,
                       "test creature host sid=%d mon=%d pos=%d,%d hp=%d stunned=%d "
-                      "attitude=%d npc=%d id=%d pos2=%d,%d arm_l=%d stunned=%d "
+                      "attitude=%d seed=%u npc=%d id=%d pos2=%d,%d arm_l=%d stunned=%d "
                       "wield=%s bp=%d attitude=%d\n",
                       in.sid, mon != nullptr ? 1 : 0, p1.x(), p1.y(),
                       mon != nullptr ? mon->get_hp() : -1,
                       mon != nullptr && mon->has_effect( efftype_id( "stunned" ) ) ? 1 : 0,
                       mon != nullptr ? static_cast<int>( mon->attitude_to( *av ) ) : -1,
+                      mon != nullptr ? mp_monster_sprite_seed( *mon ) : 0u,
                       npc_ptr != nullptr ? 1 : 0,
                       npc_ptr != nullptr ?
                       static_cast<int>( npc_ptr->getID().get_value() ) : -1,
@@ -14669,6 +14775,13 @@ bool host_round_done()
 {
     if( !host_is_running() || host_session_count() == 0 ) {
         return true;
+    }
+    // DDA MP test hook: keep the round open so the finished-order gate can be
+    // exercised with a single client. A real round stays open while another
+    // player has not acted; WAIT + a direction key then must not move.
+    if( const char *hold_round = std::getenv( "DDA_MP_TEST_HOLD_ROUND" );
+        hold_round != nullptr && hold_round[0] != '\0' ) {
+        return false;
     }
     if( mp_diag_enabled() ) {
         static int mp_gate_logs = 0;

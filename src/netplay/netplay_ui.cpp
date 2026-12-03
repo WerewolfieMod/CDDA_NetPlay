@@ -6505,6 +6505,7 @@ static void mp_native_apply_creatures( const std::vector<snapshot::creature_fram
                 auto fresh = std::make_shared<monster>();
                 fresh->deserialize( jv.get_object() );
                 fresh->facing = static_cast<FacingDirection>( cf.facing );
+                fresh->mp_sprite_seed = cf.seed;
                 const mp_mon_key key{ cf.ax, cf.ay, cf.az, fresh->type->id.str() };
                 auto it = mp_mon_cache.find( key );
                 if( it != mp_mon_cache.end() ) {
@@ -6514,6 +6515,7 @@ static void mp_native_apply_creatures( const std::vector<snapshot::creature_fram
                     it->second.second->deserialize( jv.get_object() );
                     it->second.second->setpos( ap, false );
                     it->second.second->facing = static_cast<FacingDirection>( cf.facing );
+                    it->second.second->mp_sprite_seed = cf.seed;
                     it->second.first = cf.json;
                     next_mons[key] = it->second;
                 } else {
@@ -10733,6 +10735,48 @@ void run_view_loop()
                         netplay::client_send_client_action( ACTION_SMASH );
                     } else if( action_name == "cycle_move" ) {
                         netplay::client_send_client_action( ACTION_CYCLE_MOVE );
+                    } else if( action_name == "turn_gate" ) {
+                        // DDA MP v4.0a-378: WAIT finishes the order (pool 0);
+                        // the following step must be refused, so the masked
+                        // avatar stays on its tile instead of walking again.
+                        // The host keeps one key slot per session, so WAIT and
+                        // UP are sent in separate ticks; the round stays open
+                        // via DDA_MP_TEST_HOLD_ROUND on the host.
+                        static int mp_tg_phase = 0;
+                        static auto mp_tg_t0 = std::chrono::steady_clock::now();
+                        static tripoint_abs_ms mp_tg_from;
+                        const long long mp_tg_ms =
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - mp_tg_t0 ).count();
+                        if( mp_tg_phase == 0 ) {
+                            mp_tg_t0 = std::chrono::steady_clock::now();
+                            mp_tg_from = get_avatar().pos_abs();
+                            key_event mp_tg_wait;
+                            mp_tg_wait.code = 20; // WAIT
+                            client_send_keys( { mp_tg_wait } );
+                            mp_inv_log( "test: turn gate wait sent" );
+                            ++mp_tg_phase;
+                            sent = false;
+                        } else if( mp_tg_phase == 1 && mp_tg_ms > 1500 ) {
+                            key_event mp_tg_up;
+                            mp_tg_up.code = 3;    // UP
+                            client_send_keys( { mp_tg_up } );
+                            mp_inv_log( "test: turn gate step sent" );
+                            ++mp_tg_phase;
+                            sent = false;
+                        } else if( mp_tg_phase == 2 && mp_tg_ms > 5000 ) {
+                            const tripoint_abs_ms now = get_avatar().pos_abs();
+                            const bool stayed = now == mp_tg_from;
+                            mp_inv_log( string_format(
+                                            "test turn gate from=%d,%d to=%d,%d stayed=%d ok=%d",
+                                            mp_tg_from.x(), mp_tg_from.y(),
+                                            now.x(), now.y(), stayed ? 1 : 0,
+                                            stayed ? 1 : 0 ) );
+                            ++mp_tg_phase;
+                            sent = true;
+                        } else {
+                            sent = false;
+                        }
                     } else if( action_name == "bodygraph" ) {
                         mp_client_dispatch_action( ACTION_BODYSTATUS, "", "" );
                     } else if( action_name == "medical" ) {
@@ -12543,6 +12587,7 @@ void run_view_loop()
                                 int mon_hp = -1;
                                 int mon_stun = 0;
                                 int mon_att = -1;
+                                unsigned int mon_seed = 0;
                                 bool mon_found = false;
                                 for( monster &mon : g->all_monsters() ) {
                                     if( mon.type == nullptr ||
@@ -12556,6 +12601,9 @@ void run_view_loop()
                                     mon_hp = mon.get_hp();
                                     mon_stun = mon.has_effect( efftype_id( "stunned" ) ) ? 1 : 0;
                                     mon_att = static_cast<int>( mon.attitude_to( get_avatar() ) );
+                                    // DDA MP v4.0a-378: the host's stable
+                                    // sprite seed must survive the mirror.
+                                    mon_seed = mon.mp_sprite_seed;
                                     break;
                                 }
                                 int npc_arm = -1;
@@ -12592,6 +12640,7 @@ void run_view_loop()
                                     list_npc += static_cast<int>( dir.size() );
                                 }
                                 const bool ok = mon_found && mon_hp == 37 &&
+                                                mon_seed != 0 &&
                                                 mon_stun == 1 &&
                                                 mon_att == static_cast<int>(
                                                     Creature::Attitude::HOSTILE ) &&
@@ -12603,11 +12652,11 @@ void run_view_loop()
                                                 list_mon > 0 && list_npc > 0;
                                 mp_inv_log( string_format(
                                                 "test creature client mon=%d hp=%d "
-                                                "stunned=%d attitude=%d npc=%d arm_l=%d "
+                                                "stunned=%d attitude=%d seed=%u npc=%d arm_l=%d "
                                                 "stunned=%d wield=%s worn=%d attitude=%d "
                                                 "list_mon=%d list_npc=%d ok=%d",
                                                 mon_found ? 1 : 0, mon_hp, mon_stun,
-                                                mon_att, npc_found ? 1 : 0, npc_arm,
+                                                mon_att, mon_seed, npc_found ? 1 : 0, npc_arm,
                                                 npc_stun, npc_wield.c_str(), npc_worn,
                                                 npc_att, list_mon, list_npc, ok ? 1 : 0 ) );
                                 ++mp_cs_phase;
