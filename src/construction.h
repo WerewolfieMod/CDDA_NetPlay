@@ -114,7 +114,16 @@ struct construction {
 
 const std::vector<construction> &get_constructions();
 
-void place_construction( std::vector<construction_group_str_id> const &groups );
+/// Optional commit step for a construction placed through place_construction().
+/// When set, the stock flow validates skills/tools/location and calls this
+/// instead of consuming components and starting the activity. The netplay
+/// client uses it to run the native construction menu against its mirror and
+/// forward the verified choice to the authoritative host.
+using construction_commit =
+    std::function<void( const construction &, const tripoint_bub_ms & )>;
+
+void place_construction( std::vector<construction_group_str_id> const &groups,
+                         const construction_commit &commit = {} );
 /// DDA MP v4.0a-171: start a construction for an arbitrary character at a tile
 /// chosen elsewhere (a netplay client's order). Same validation, component and
 /// tool consumption as place_construction(), but without the host-side menus.
@@ -123,7 +132,7 @@ bool place_construction_at( const construction_group_str_id &group, Character &w
                             const tripoint_bub_ms &pnt );
 void load_construction( const JsonObject &jo, const std::string &src );
 void reset_constructions();
-construction_id construction_menu( bool blueprint );
+construction_id construction_menu( bool blueprint, const construction_commit &commit = {} );
 bool has_pre_flags( const construction &con, furn_id const &f, ter_id const &t );
 bool can_construct( const construction &con, const tripoint_bub_ms &p );
 bool player_can_build( Character &you, const temp_crafting_inventory &inv, const construction &con,

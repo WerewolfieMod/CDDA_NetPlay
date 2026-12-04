@@ -1,0 +1,18 @@
+[
+  {
+    "type": "construction_group",
+    "id": "build_mp_test_bench",
+    "name": "Build Netplay Test Bench"
+  },
+  {
+    "type": "construction",
+    "id": "constr_mp_test_bench",
+    "group": "build_mp_test_bench",
+    "category": "FURN",
+    "required_skills": [ [ "fabrication", 0 ] ],
+    "time": "10 s",
+    "pre_terrain": "t_thconc_floor",
+    "post_terrain": "f_bench",
+    "activity_level": "LIGHT_EXERCISE"
+  }
+]

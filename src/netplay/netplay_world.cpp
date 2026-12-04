@@ -1436,6 +1436,9 @@ static std::map<int, int> av_speed_cache;
 /* DDA MP v4.0a-218: a session avatar is repairing a vehicle part; log the
  * completion for the automated test. */
 static std::map<int, bool> av_repair_pending;
+/* DDA MP v4.0a-380: a session avatar started a construction at this tile; log
+ * the final terrain/furniture for the automated test. */
+static std::map<int, tripoint_bub_ms> av_construct_pending;
 /* DDA MP v4.0a-152: wall clock of the current turn round. A client that has
  * not given an order within the grace window is treated as passing, so an
  * idle player can never freeze the host forever. */
@@ -3021,6 +3024,7 @@ static void av_prune_dead_sessions()
             av_waiting_for_turn.erase( it->first );
             av_move_pool.erase( it->first );
             av_speed_cache.erase( it->first );
+            av_construct_pending.erase( it->first );
             av_session_avatar_flow.erase( it->first );
             av_drive_view_state.erase( it->first );
             it = av_sid_to_npc.erase( it );
@@ -6930,6 +6934,7 @@ void host_avatars_shutdown()
     av_death_notified.clear();
     av_speed_cache.clear();
     av_repair_pending.clear();
+    av_construct_pending.clear();
     av_inv_nodes.clear();
     av_inv_gen.clear();
     av_pick_nodes.clear();
@@ -11366,9 +11371,17 @@ static bool mp_cmd_construct( const netplay::intent_request &in )
     g->mp_anchor_map_on( *av, true );
     const tripoint_bub_ms pnt = av->pos_bub() + tripoint_rel_ms( dx, dy, 0 );
     const std::size_t msg_before = Messages::generation();
-    if( place_construction_at( group, *av, pnt ) ) {
+    const bool con_ok = place_construction_at( group, *av, pnt );
+    if( con_ok ) {
         av_mark_acted( in.sid );
         av_send_session_picture( in.sid, av->pos_bub(), av );
+        av_construct_pending[in.sid] = pnt;
+    }
+    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+        std::fprintf( f, "test construct sid=%d group=%s at=%d,%d ok=%d partial=%d\n",
+                      in.sid, in.data.c_str(), pnt.x(), pnt.y(), con_ok ? 1 : 0,
+                      get_map().partial_con_at( pnt ) != nullptr ? 1 : 0 );
+        std::fclose( f );
     }
     mp_forward_new_messages( in.sid, msg_before );
     av_send_status( in.sid );
@@ -14649,6 +14662,18 @@ void host_note_world_turn()
                             std::fprintf( f, "vehicle repair done sid=%d\n", sid );
                             std::fclose( f );
                         }
+                    }
+                }
+                if( av_construct_pending.count( sid ) > 0 && av->activity.is_null() ) {
+                    const tripoint_bub_ms cp = av_construct_pending[sid];
+                    av_construct_pending.erase( sid );
+                    if( std::FILE *f = netplay::mp_diag_open( "netplay_actions.log" ) ) {
+                        std::fprintf( f,
+                                      "test construct done sid=%d at=%d,%d ter=%s furn=%s partial=%d\n",
+                                      sid, cp.x(), cp.y(), get_map().ter( cp ).id().str().c_str(),
+                                      get_map().furn( cp ).id().str().c_str(),
+                                      get_map().partial_con_at( cp ) != nullptr ? 1 : 0 );
+                        std::fclose( f );
                     }
                 }
             }

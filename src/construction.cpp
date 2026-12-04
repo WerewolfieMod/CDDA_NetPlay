@@ -519,7 +519,7 @@ static shared_ptr_fast<game::draw_callback_t> construction_preview_callback(
 
 static std::string has_pre_flags_colorize( const construction &con );
 
-construction_id construction_menu( const bool blueprint )
+construction_id construction_menu( const bool blueprint, const construction_commit &commit )
 {
     // place_construction runs after the scope is reset, so query caches hold
     std::optional<temp_crafting_inventory::query_cache_scope> cache_scope;
@@ -1133,7 +1133,7 @@ construction_id construction_menu( const bool blueprint )
                         restore_ui.reset();
                         ui.reset();
                         cache_scope.reset();
-                        place_construction( { constructs[select] } );
+                        place_construction( { constructs[select] }, commit );
                         uistate.last_construction = constructs[select];
                     }
                     exit = true;
@@ -1365,7 +1365,8 @@ std::pair<std::map<tripoint_bub_ms, const construction *>, std::vector<const con
     return ret;
 }
 
-void place_construction( std::vector<construction_group_str_id> const &groups )
+void place_construction( std::vector<construction_group_str_id> const &groups,
+                         const construction_commit &commit )
 {
     avatar &player_character = get_avatar();
     const temp_crafting_inventory &total_inv = player_character.crafting_inventory();
@@ -1431,6 +1432,13 @@ void place_construction( std::vector<construction_group_str_id> const &groups )
     partial_con *pre_c = here.partial_con_at( pnt );
     if( pre_c ) {
         prompt_partial_construction( player_character, pnt );
+        return;
+    }
+    if( commit ) {
+        // The location is valid and there is no construction in progress.
+        // Remote clients hand the verified choice to the authoritative host,
+        // which repeats the check before touching the world.
+        commit( *valid.find( pnt )->second, pnt );
         return;
     }
     std::list<item> used;

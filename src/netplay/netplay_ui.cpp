@@ -2961,6 +2961,40 @@ static Uint32 mp_test_look_nudge_timer( void *, SDL_TimerID, Uint32 )
     SDL_PushEvent( &ev );
     return --mp_test_look_nudges_left > 0 ? 600 : 0;
 }
+
+static int mp_test_construct_dir = 2;
+
+static Uint32 mp_test_construct_dir_timer( void *, SDL_TimerID, Uint32 )
+{
+    // Headless construction test: pick the direction in the native
+    // choose_adjacent() prompt without a focused window (1=left, 2=right,
+    // 3=up, 4=down, the same codes the client move hook uses).
+    SDL_Event ev;
+    SDL_zero( ev );
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.down = true;
+    ev.key.repeat = false;
+    switch( mp_test_construct_dir ) {
+        case 1:
+            ev.key.key = SDLK_LEFT;
+            ev.key.scancode = SDL_SCANCODE_LEFT;
+            break;
+        case 3:
+            ev.key.key = SDLK_UP;
+            ev.key.scancode = SDL_SCANCODE_UP;
+            break;
+        case 4:
+            ev.key.key = SDLK_DOWN;
+            ev.key.scancode = SDL_SCANCODE_DOWN;
+            break;
+        default:
+            ev.key.key = SDLK_RIGHT;
+            ev.key.scancode = SDL_SCANCODE_RIGHT;
+            break;
+    }
+    SDL_PushEvent( &ev );
+    return 0;
+}
 #endif
 
 static void mp_run_client_look_around()
@@ -3182,11 +3216,10 @@ static void mp_run_client_throw( const item &thrown, const std::string &uid,
     g->mp_anchor_map_on( cli, true );
 }
 
-/* DDA MP v4.0a-171: build something from the client. The construction list is
- * pure data, so the client can show it without touching the host's map; the
- * direction is chosen here too, and the host validates the tile and consumes
- * the components for the session avatar (construction::place_construction_at). */
-static void mp_run_client_construct()
+/* DDA MP v4.0a-171: build something from the client. The legacy path shows a
+ * plain uilist of construction groups and a direction list; the native path
+ * below runs the stock construction menu against the mirror. */
+static void mp_run_client_construct_legacy()
 {
     std::vector<construction_group_str_id> groups;
     for( const construction &con : get_constructions() ) {
@@ -3231,6 +3264,119 @@ static void mp_run_client_construct()
     }
     netplay::client_send_intent( "construct", 0, { dxs[dir.ret], dys[dir.ret] },
                                  chosen.str() );
+}
+
+/* DDA MP v4.0a-380: native construction screen on the client (P3-12). The
+ * stock construction_menu() lists categories and stages with skills, tools,
+ * components and time, checks availability against the client's mirror, and
+ * place_construction() shows the map preview and chooses the tile. A commit
+ * hook replaces the local component consumption/activity with the construct
+ * intent, so the host still validates and mutates the authoritative world. */
+static void mp_run_client_construct()
+{
+    if( !mp_native_avatar_ready ) {
+        return;
+    }
+    if( !mp_native_render_enabled() ) {
+        mp_run_client_construct_legacy();
+        return;
+    }
+    mp_inv_log( "action: native construction open" );
+    const unsigned mp_con_t0 = GetTicks();
+    shared_ptr_fast<ui_adaptor> mp_main_ui = g->create_or_get_main_ui_adaptor();
+    shared_ptr_fast<game::draw_callback_t> mp_shot_cb;
+#if defined(TILES)
+    SDL_TimerID mp_dir_timer = 0;
+    if( const char *mp_shot = std::getenv( "DDA_MP_TEST_CONSTRUCT_SHOT" );
+        mp_shot != nullptr && mp_shot[0] != '\0' ) {
+        const std::string mp_shot_path( mp_shot );
+        mp_shot_cb = make_shared_fast<game::draw_callback_t>( [mp_shot_path]() {
+            static bool mp_shot_done = false;
+            static auto mp_shot_t0 = std::chrono::steady_clock::now();
+            if( mp_shot_done ) {
+                return;
+            }
+            if( std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - mp_shot_t0 ).count() < 1200 ) {
+                return;
+            }
+            mp_shot_done = true;
+            const bool ok = save_screenshot( mp_shot_path );
+            bool written = false;
+            if( std::FILE *f = std::fopen( mp_shot_path.c_str(), "rb" ) ) {
+                std::fseek( f, 0, SEEK_END );
+                written = std::ftell( f ) > 0;
+                std::fclose( f );
+            }
+            mp_inv_log( std::string( ok || written ? "test: construction screenshot "
+                                       : "test: construction screenshot failed " ) +
+                        mp_shot_path );
+        } );
+        g->add_draw_callback( mp_shot_cb );
+    }
+    if( std::getenv( "DDA_MP_TEST_CONSTRUCT_AUTO" ) != nullptr ) {
+        SDL_AddTimer( 2500, mp_test_look_escape_timer, nullptr );
+    }
+#endif
+    const construction_commit commit =
+    []( const construction & con, const tripoint_bub_ms & pnt ) {
+        // The stock menu validated the tile against the mirror; the host
+        // repeats the check and consumes the session avatar's components.
+        const tripoint_bub_ms av = get_avatar().pos_bub();
+        const int dx = pnt.x() - av.x();
+        const int dy = pnt.y() - av.y();
+        if( ( dx == 0 && dy == 0 ) || std::abs( dx ) > 1 || std::abs( dy ) > 1 ||
+            pnt.z() != av.z() ) {
+            mp_inv_log( string_format( "action: native construction skipped %s dx=%d dy=%d dz=%d",
+                                       con.group.str(), dx, dy, pnt.z() - av.z() ) );
+            return;
+        }
+        netplay::client_send_intent( "construct", 0, { dx, dy }, con.group.str() );
+        mp_inv_log( string_format( "action: native construction %s at %d,%d",
+                                   con.group.str(), dx, dy ) );
+    };
+    try {
+#if defined(TILES)
+        if( const char *test_group = std::getenv( "DDA_MP_TEST_CONSTRUCT_GROUP" );
+            test_group != nullptr && test_group[0] != '\0' ) {
+            // Headless path: skip the modal list, but keep the stock location
+            // validation, preview and direction prompt.
+            if( const char *dir = std::getenv( "DDA_MP_TEST_CONSTRUCT_DIR" );
+                dir != nullptr && dir[0] != '\0' ) {
+                const int code = std::atoi( dir );
+                mp_test_construct_dir = code == 1 || code == 3 || code == 4 ? code : 2;
+            } else {
+                mp_test_construct_dir = 2;
+            }
+            const construction_group_str_id group( test_group );
+            if( !group.is_valid() ) {
+                mp_inv_log( std::string( "action: native construction unknown group " ) +
+                            test_group );
+            } else {
+                mp_dir_timer = SDL_AddTimer( 1200, mp_test_construct_dir_timer, nullptr );
+                place_construction( { group }, commit );
+            }
+        } else
+#endif
+        {
+            construction_menu( false, commit );
+        }
+    } catch( const std::exception &e ) {
+        mp_inv_log( std::string( "native construction: error " ) + e.what() );
+    } catch( ... ) {
+        mp_inv_log( "native construction: error unknown" );
+    }
+#if defined(TILES)
+    if( mp_dir_timer != 0 ) {
+        SDL_RemoveTimer( mp_dir_timer );
+        mp_dir_timer = 0;
+    }
+#endif
+    mp_shot_cb = nullptr;
+    mp_main_ui = nullptr;
+    netplay::client_request_snapshot();
+    mp_inv_log( string_format( "action: native construction closed after %u ms",
+                               GetTicks() - mp_con_t0 ) );
 }
 
 /* DDA MP v4.0a-174: custom action-menu id for "help the busy player". It is
@@ -10752,6 +10898,22 @@ void run_view_loop()
                     mp_inv_log( "test: native look begin" );
                     mp_run_client_look_around();
                     mp_inv_log( "test: native look done" );
+                }
+            }
+            // DDA MP test hook: open the stock construction screen after the
+            // first picture. DDA_MP_TEST_CONSTRUCT_AUTO pushes Escape from an
+            // SDL timer; DDA_MP_TEST_CONSTRUCT_SHOT captures the menu;
+            // DDA_MP_TEST_CONSTRUCT_GROUP skips the list and picks a group
+            // through the native preview/direction path.
+            if( const char *test_native_construct =
+                    std::getenv( "DDA_MP_TEST_CLIENT_CONSTRUCT_NATIVE" );
+                test_native_construct != nullptr && test_native_construct[0] != '\0' ) {
+                static bool mp_test_native_construct_once = false;
+                if( !mp_test_native_construct_once && mp_have_picture ) {
+                    mp_test_native_construct_once = true;
+                    mp_inv_log( "test: native construction begin" );
+                    mp_run_client_construct();
+                    mp_inv_log( "test: native construction done" );
                 }
             }
             // DDA MP test hook: report NPC frames once the first snapshots are
