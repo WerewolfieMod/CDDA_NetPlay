@@ -2920,6 +2920,123 @@ static void mp_draw_cursor_info( const snapshot &snap )
         }
     }
 }
+/* DDA MP v4.0a-379: native look-around on the client. The netplay loop draws
+ * the streamed frame itself and never installs game's main ui adaptor, so the
+ * stock look_around() had no terrain window to render into. Install the main
+ * adaptor for the lifetime of this blocking UI: game::draw() then renders the
+ * client mirror (terrain, items, creatures, panels) and runs look_around's own
+ * cursor callback, exactly like single player. The adaptor is released when
+ * the screen closes and the streamed geometry is restored on the next
+ * snapshot. */
+#if defined(TILES)
+static Uint32 mp_test_look_escape_timer( void *, SDL_TimerID, Uint32 )
+{
+    SDL_Event ev;
+    SDL_zero( ev );
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.down = true;
+    ev.key.repeat = false;
+    ev.key.key = SDLK_ESCAPE;
+    ev.key.scancode = SDL_SCANCODE_ESCAPE;
+    SDL_PushEvent( &ev );
+    return 0;
+}
+
+static int mp_test_look_nudges_left = 0;
+
+static Uint32 mp_test_look_nudge_timer( void *, SDL_TimerID, Uint32 )
+{
+    // A registered, harmless key makes look_around's input wait return and
+    // redraw while the blocking UI is open, so the screenshot callback can
+    // capture a completed look frame instead of the single frame drawn before
+    // the first input wait. "0" is CENTER: the initial view is already
+    // centred on the avatar, so it does not move the camera.
+    SDL_Event ev;
+    SDL_zero( ev );
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.down = true;
+    ev.key.repeat = false;
+    ev.key.key = SDLK_0;
+    ev.key.scancode = SDL_SCANCODE_0;
+    SDL_PushEvent( &ev );
+    return --mp_test_look_nudges_left > 0 ? 600 : 0;
+}
+#endif
+
+static void mp_run_client_look_around()
+{
+    if( !mp_native_avatar_ready ) {
+        return;
+    }
+    mp_inv_log( "action: native look open" );
+    const unsigned mp_look_t0 = GetTicks();
+    shared_ptr_fast<ui_adaptor> mp_main_ui = g->create_or_get_main_ui_adaptor();
+    shared_ptr_fast<game::draw_callback_t> mp_shot_cb;
+#if defined(TILES)
+    SDL_TimerID mp_nudge_timer = 0;
+    const char *mp_shot = std::getenv( "DDA_MP_TEST_LOOK_SHOT" );
+    const char *mp_auto = std::getenv( "DDA_MP_TEST_LOOK_AUTO" );
+    const bool mp_auto_on = mp_auto != nullptr && mp_auto[0] != '\0';
+    if( mp_shot != nullptr && mp_shot[0] != '\0' ) {
+        const std::string mp_shot_path( mp_shot );
+        mp_shot_cb = make_shared_fast<game::draw_callback_t>( [mp_shot_path]() {
+            static bool mp_shot_done = false;
+            static auto mp_shot_t0 = std::chrono::steady_clock::now();
+            if( mp_shot_done ) {
+                return;
+            }
+            if( std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - mp_shot_t0 ).count() < 1200 ) {
+                return;
+            }
+            mp_shot_done = true;
+            const bool ok = save_screenshot( mp_shot_path );
+            bool written = false;
+            if( std::FILE *f = std::fopen( mp_shot_path.c_str(), "rb" ) ) {
+                std::fseek( f, 0, SEEK_END );
+                written = std::ftell( f ) > 0;
+                std::fclose( f );
+            }
+            mp_inv_log( std::string( ok || written ? "test: look screenshot "
+                                       : "test: look screenshot failed " ) + mp_shot_path );
+        } );
+        g->add_draw_callback( mp_shot_cb );
+    }
+    if( mp_auto_on ) {
+        SDL_AddTimer( 2500, mp_test_look_escape_timer, nullptr );
+    }
+    // Discard the first look frame and give the screenshot callback a later
+    // one: nudge the blocking input wait a few times so look_around redraws.
+    if( mp_auto_on || mp_shot_cb ) {
+        mp_test_look_nudges_left = 3;
+        mp_nudge_timer = SDL_AddTimer( 600, mp_test_look_nudge_timer, nullptr );
+    }
+#endif
+    try {
+        g->look_around();
+    } catch( const std::exception &e ) {
+        mp_inv_log( std::string( "native look: error " ) + e.what() );
+    } catch( ... ) {
+        mp_inv_log( "native look: error unknown" );
+    }
+#if defined(TILES)
+    // If the screen closed before the nudges ran out, stop the timer so no
+    // synthetic CENTER key leaks into the netplay loop after look.
+    mp_test_look_nudges_left = 0;
+    if( mp_nudge_timer != 0 ) {
+        SDL_RemoveTimer( mp_nudge_timer );
+        mp_nudge_timer = 0;
+    }
+#endif
+    mp_shot_cb = nullptr;
+    mp_main_ui = nullptr;
+    // game::look_around() resized w_terrain through the main adaptor and moved
+    // the camera through u.view_offset. Ask for a fresh streamed frame so the
+    // netplay loop re-applies its own canvas geometry and origin.
+    netplay::client_request_snapshot();
+    mp_inv_log( string_format( "action: native look closed after %u ms", GetTicks() - mp_look_t0 ) );
+}
+
 static void mp_run_client_fire()
 {
     avatar &cli = get_avatar();
@@ -5501,11 +5618,15 @@ static void mp_client_dispatch_action( int act, const std::string &inv_text,
             mp_inv_log( "action: zones" );
             break;
         case ACTION_LOOK:
+            // DDA MP v4.0a-379: x opens the real look-around screen. The main
+            // ui adaptor is installed for its lifetime so the stock panel,
+            // item/creature info and tileset cursor run on the client mirror.
+            mp_run_client_look_around();
+            break;
         case ACTION_PEEK:
         case ACTION_LIST_ITEMS:
-            // DDA MP v4.0a-150/181: the stock look_around() waits on a game
-            // window the netplay view loop does not present, so it only froze
-            // input. Use the netplay cursor; peek/list use it too.
+            // Peek/travel are host-authoritative and list-items uses the same
+            // local cursor until the native look screen owns them.
             mp_cursor = mp_cursor_mode::look;
             mp_cursor_dx = 0;
             mp_cursor_dy = 0;
@@ -10616,6 +10737,21 @@ void run_view_loop()
                             break;
                         }
                     }
+                }
+            }
+            // DDA MP test hook: open the stock look-around screen after the
+            // first picture. DDA_MP_TEST_LOOK_AUTO pushes Escape from an SDL
+            // timer so the blocking UI closes in automated runs;
+            // DDA_MP_TEST_LOOK_SHOT captures the panel from its draw callback.
+            if( const char *test_native_look =
+                    std::getenv( "DDA_MP_TEST_CLIENT_LOOK_NATIVE" );
+                test_native_look != nullptr && test_native_look[0] != '\0' ) {
+                static bool mp_test_native_look_once = false;
+                if( !mp_test_native_look_once && mp_have_picture ) {
+                    mp_test_native_look_once = true;
+                    mp_inv_log( "test: native look begin" );
+                    mp_run_client_look_around();
+                    mp_inv_log( "test: native look done" );
                 }
             }
             // DDA MP test hook: report NPC frames once the first snapshots are
