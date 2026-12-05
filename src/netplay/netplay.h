@@ -1241,6 +1241,7 @@ std::vector<std::string> client_host_mods();
 std::vector<std::pair<std::string, std::string>> client_host_world_options();
 /// DDA MP v4.0a-326: host data manifest (game/netplay versions, mod versions
 /// in load order and an FNV hash over them).
+std::string netplay_version();
 std::string data_manifest_hash();
 std::string client_host_game_version();
 std::string client_host_netplay_version();

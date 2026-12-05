@@ -469,7 +469,7 @@ static void fat_client_load_data()
                                    local_hash.c_str(),
                                    netplay::client_host_game_version().c_str(), VERSION,
                                    netplay::client_host_netplay_version().c_str(),
-                                   "4.0a-328" ) );
+                                   netplay::netplay_version().c_str() ) );
         std::string local_tileset;
         if( get_options().has_option( "TILES" ) ) {
             local_tileset = get_option<std::string>( "TILES" );
@@ -11036,6 +11036,26 @@ void run_view_loop()
                     };
                     if( action_name == "smash" ) {
                         netplay::client_send_client_action( ACTION_SMASH );
+                    } else if( action_name == "smash_corpse" ) {
+                        // DDA MP test hook: target the revivable corpse the
+                        // host's DDA_MP_TEST_HOST_CORPSE hook placed at +1,0.
+                        netplay::client_send_intent( "smash", 0, { 1, 0 } );
+                        mp_inv_log( "test: smash corpse 1,0" );
+                    } else if( action_name == "smash_corpse_spam" ) {
+                        // DDA MP bug repro: repeat the smash order like a held
+                        // key, to check whether every duplicate starts another
+                        // pulp activity / session picture on the host.
+                        static auto mp_sc_t0 = std::chrono::steady_clock::now();
+                        const long long mp_sc_ms =
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - mp_sc_t0 ).count();
+                        if( mp_sc_ms < 15000 ) {
+                            netplay::client_send_intent( "smash", 0, { 1, 0 } );
+                            sent = false;
+                        } else {
+                            netplay::client_send_intent( "smash", 0, { 1, 0 } );
+                            mp_inv_log( "test: smash corpse spam done" );
+                        }
                     } else if( action_name == "cycle_move" ) {
                         netplay::client_send_client_action( ACTION_CYCLE_MOVE );
                     } else if( action_name == "turn_gate" ) {

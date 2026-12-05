@@ -3144,6 +3144,79 @@ void host_pump_avatar_keys()
             }
         }
     }
+    // DDA MP test hook: put a revivable zombie corpse next to the session
+    // avatar so the client `s` (pulp) path can be exercised. The stock GIVE
+    // hook drops the corpse on the avatar's own tile, which smash cannot
+    // target (it needs a direction).
+    if( const char *test_corpse = std::getenv( "DDA_MP_TEST_HOST_CORPSE" );
+        test_corpse != nullptr && test_corpse[0] != '\0' ) {
+        static bool mp_test_corpse_done = false;
+        static tripoint_bub_ms mp_test_corpse_pos;
+        static auto mp_test_corpse_last =
+            std::chrono::steady_clock::now() - std::chrono::seconds( 10 );
+        if( !mp_test_corpse_done ) {
+            for( int sid : host_session_ids() ) {
+                npc *av = av_session_npc( sid );
+                if( av == nullptr ) {
+                    continue;
+                }
+                mp_test_corpse_done = true;
+                mp_test_corpse_pos = av->pos_bub() + tripoint_rel_ms( 1, 0, 0 );
+                item test_corpse_item = item::make_corpse( mtype_id( "mon_zombie" ) );
+                // Optional pre-damage so a slow pulpability roll still finishes
+                // inside a short automated run.
+                if( const char *test_corpse_dmg =
+                        std::getenv( "DDA_MP_TEST_CORPSE_DAMAGE" );
+                    test_corpse_dmg != nullptr && test_corpse_dmg[0] != '\0' ) {
+                    test_corpse_item.set_damage( std::atoi( test_corpse_dmg ) );
+                }
+                get_map().add_item( mp_test_corpse_pos, test_corpse_item );
+                if( mp_diag_enabled() ) {
+                    if( std::FILE *f = mp_diag_open( "netplay_tiles.log" ) ) {
+                        std::fprintf( f, "test: corpse at=%d,%d sid=%d\n",
+                                      mp_test_corpse_pos.x(), mp_test_corpse_pos.y(), sid );
+                        std::fclose( f );
+                    }
+                }
+                break;
+            }
+        } else {
+            const auto mp_test_corpse_now = std::chrono::steady_clock::now();
+            if( mp_test_corpse_now - mp_test_corpse_last > std::chrono::seconds( 2 ) ) {
+                mp_test_corpse_last = mp_test_corpse_now;
+                int corpse_damage = -1;
+                bool corpse_pulped = false;
+                bool corpse_present = false;
+                for( const item &it : get_map().i_at( mp_test_corpse_pos ) ) {
+                    if( it.is_corpse() ) {
+                        corpse_present = true;
+                        corpse_damage = it.damage();
+                        corpse_pulped = !it.can_revive();
+                        break;
+                    }
+                }
+                std::string activity = "-";
+                std::size_t backlog = 0;
+                for( int sid : host_session_ids() ) {
+                    npc *av = av_session_npc( sid );
+                    if( av != nullptr ) {
+                        activity = av->activity ? av->activity.id().str() : "-";
+                        backlog = av->backlog.size();
+                        break;
+                    }
+                }
+                if( std::FILE *f = mp_diag_open( "netplay_tiles.log" ) ) {
+                    std::fprintf( f,
+                                  "test corpse tick at=%d,%d present=%d damage=%d pulped=%d activity=%s backlog=%d\n",
+                                  mp_test_corpse_pos.x(), mp_test_corpse_pos.y(),
+                                  corpse_present ? 1 : 0, corpse_damage,
+                                  corpse_pulped ? 1 : 0, activity.c_str(),
+                                  static_cast<int>( backlog ) );
+                    std::fclose( f );
+                }
+            }
+        }
+    }
     // DDA MP test hook: make sure the session avatar holds a weapon so the
     // wielded-item commands (`a`, mend) can be exercised. i_add auto-wields
     // when no pocket fits the item, so only wield when it landed in a pocket.
@@ -5645,14 +5718,44 @@ static bool mp_has_smash_target( map &here, const tripoint_bub_ms &p )
 static void host_smash_at( int sid, npc &av, const tripoint_bub_ms &target )
 {
     map &here = get_map();
+    // DDA MP v4.0a-384: one smash order while an activity is already running
+    // must not start another one. The client's smash is an intent, so it
+    // bypasses the key-pump "any key cancels" rule; a held key therefore
+    // stacked a fresh pulp activity on every repeat. The new activity reset
+    // the turn processing before a corpse could take damage, pushed the old
+    // one into the unlimited backlog, and sent a full session picture each
+    // time (the host memory growth). Movement keys still cancel an activity
+    // through the normal key path.
+    if( !av.activity.is_null() ) {
+        av_move_pool[sid] = 0;
+        av.set_moves( 0 );
+        av_mark_acted( sid );
+        av_send_status( sid );
+        return;
+    }
     // Same priority as avatar::smash(): a revivable corpse is pulped instead of
     // bashing the floor underneath it.
     for( const item &it : here.i_at( target ) ) {
         if( it.can_revive() ) {
+            const int corpse_damage = it.damage();
             av.assign_activity( pulp_activity_actor( here.get_abs( target ) ) );
+            // Pulping spends the whole turn, like the stock action. Without
+            // this the per-session pool stayed full, host_round_done() kept
+            // waiting for the client, and the player had to send another
+            // order every round (which in turn restarted the pulp).
+            av_move_pool[sid] = 0;
+            av.set_moves( 0 );
             av_mark_acted( sid );
             netplay::host_send_hover_to_sid( sid, "" );
             av_send_session_picture( sid, av.pos_bub(), &av );
+            if( std::FILE *f = netplay::mp_diag_open( "netplay_tiles.log" ) ) {
+                std::fprintf( f,
+                              "smash pulp sid=%d at=%d,%d damage=%d activity=%s moves=%d\n",
+                              sid, target.x(), target.y(), corpse_damage,
+                              av.activity ? av.activity.id().str().c_str() : "-",
+                              av.get_moves() );
+                std::fclose( f );
+            }
             return;
         }
     }
@@ -14655,6 +14758,11 @@ void host_note_world_turn()
                 mp_prompt_scope mp_ps( sid );
                 mp_quiet_remote_data quiet;
                 av->process_activity();
+                // Mirror the activity's move cost into the session pool. The
+                // engine spends the avatar's moves, but the pool is what the
+                // round gate reads; leaving it at full speed made the host
+                // wait for an extra order every time a long activity ended.
+                av_move_pool[sid] = std::max( 0, av->get_moves() );
                 if( av_repair_pending[sid] && av->activity.is_null() ) {
                     av_repair_pending[sid] = false;
                     if( netplay::mp_diag_enabled() ) {
