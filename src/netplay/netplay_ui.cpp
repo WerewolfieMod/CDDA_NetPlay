@@ -568,17 +568,22 @@ static bool avatar_create_flow( const std::string &nick )
         return false;
     }
 
-    // Character creation needs the host's world data: the fat client
-    // loaded it exactly when DynamicDataLoader finalized and the host's
-    // world is the active one.
-    const std::string wname = netplay::client_host_world_name();
-    WORLD *w = mp_find_local_world( wname );
-    if( w == nullptr || world_generator->active_world != w ) {
-        popup( _( "The host world '%s' is not available on this machine, "
-                  "so a new avatar cannot be created here (watch mode only)." ), wname );
+    // Character creation needs the host's world data, not a local copy of the
+    // host's world directory: the fat client loads the host's mods into a
+    // virtual world (v4.0a-122) and makes it the active world. Requiring that
+    // world to be present in world_generator->get_all_worlds() rejected every
+    // client that joined without a local save of the host world, i.e. exactly
+    // the first join on a fresh install. Check the loaded data and the active
+    // world instead.
+    if( !DynamicDataLoader::get_instance().is_data_finalized() ||
+        world_generator == nullptr || world_generator->active_world == nullptr ) {
+        popup( _( "The host world data is not loaded on this machine, "
+                  "so a new avatar cannot be created here (watch mode only)." ) );
         return false;
     }
 
+    mp_fat_log( "join: native avatar creation in world '" +
+                world_generator->active_world->world_name + "'" );
     avatar &pc = get_avatar();
     if( !pc.create( character_type::CUSTOM ) ) {
         // the user aborted the native creator, or the name clash prompt
