@@ -325,26 +325,31 @@
   `DDA_MP_NATIVE_RENDER=0`.
 
 ### 4.9. Диалоги/торговля/миссии — High (визуально)
-- Клиент: `mp_run_dialogue`, `mp_run_trade`, `mp_run_mission_offers`,
-  `mp_run_mission_turnins`, `mp_run_mission_journal` — собственные uilist'ы.
+- Клиент: `mp_run_dialogue`, `mp_run_mission_offers`, `mp_run_mission_turnins`,
+  `mp_run_mission_journal` — собственные uilist'ы (у хоста нет stateless-моста,
+  который отдал бы диалог/офферы целиком). Торговля и журнал миссий уже
+  нативные: `mp_run_native_trade` (`trade_ui` по сериализованному NPC) и
+  `mp_run_native_missions` (`list_missions` по сериализованным миссиям).
 - Хост: `dialogue_window` (имя/портрет NPC, текст, категории ответов,
   mission-маркеры), `trade_ui` (две панели, цены, cash/credit, категории,
   вес/объём), mission UI (детали/награды).
-- Клиент показывает только текст/строки; портретов, колонок, цветов,
-  категорий и части контекста нет.
+- Диалог/офферы клиент показывает только текстом/строками; портретов,
+  колонок, цветов и категорий там нет.
 
-### 4.10. Зоны — High
-- Клиент: read-only список зон (`mp_run_zones`).
-- Хост: полноценный `zone_manager_ui` (редактирование, создание, удаление,
-  категории, карта). На клиенте этот экран не рендерится.
+### 4.10. Зоны — DONE (нативно)
+- Клиент десериализует зоны хоста и запускает штатный
+  `zone_manager_ui::display_zone_manager()` на зеркале; создание/удаление/
+  редактирование идут через `zones_commit` с generation-hash, vehicle/personal
+  зоны остаются host-authoritative (P3-10).
 
-### 4.11. Автомобиль: info/parts/engine — Medium/High
-- `mp_run_vehicle_info` — read-only uilist со сводкой; хостовый экран статуса
-  автомобиля/`veh_interact` богаче.
-- `mp_run_vehicle_parts` — список повреждённых деталей для ремонта; хостовый
-  `veh_interact` показывает сетку/детали/требования.
+### 4.11. Автомобиль: info/parts/engine — Medium
+- `Vehicle status` и `Vehicle parts` больше не стримят отдельные uilist'ы:
+  клиент открывает штатный `veh_interact` на зеркале (тот же экран, что и
+  examine), а легаси-интенты `vehicle_info`/`vehicle_parts` остались fallback'ом
+  и тест-хуками (P3-16, `ddamp-v4.0a-381`).
 - `mp_run_vehicle_engine_menu` — строки `[x] engine fuel`; хостовый
-  `control_engines` UI показывает больше данных/колонок/цветов.
+  `control_engines` UI показывает больше данных/колонок/цветов, а нативный
+  `vehicle::control_engines` мутировал бы клиентское зеркало.
 - Верхнее меню `^` ближе к хосту (JSON с desc), но см. 3.8.
 
 ### 4.12. Pickup — Low/Medium

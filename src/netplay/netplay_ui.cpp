@@ -2127,10 +2127,6 @@ static void mp_start_client_throw( const item &it, const std::string &uid )
     }
 }
 
-/// DDA MP v4.0a-185: recipe view from the client item menu. Defined after the
-/// crafting helper it calls.
-static void mp_run_view_recipe( const item &it );
-
 bool client_item_menu_action( const item_location &loc, int action )
 {
     // DDA MP v4.0a-338: game::inventory_item_menu now runs natively on the
@@ -3138,49 +3134,6 @@ static void mp_run_client_craft( bool all, const std::string &filter = "",
     mp_inv_log( string_format( "craft: %s batch=%d all=%d",
                                chosen.second->ident().str().c_str(), batch_size,
                                all ? 1 : 0 ) );
-}
-
-/* DDA MP v4.0a-185: the item menu's "view recipe" used to be disabled on the
- * client. Open the normal craft UI filtered to the item on the mirror; the
- * chosen recipe still travels to the host as the usual craft intent. */
-static void mp_run_view_recipe( const item &it )
-{
-    if( !mp_native_avatar_ready ) {
-        mp_inv_log( "recipe: mirror not ready" );
-        return;
-    }
-    avatar &you = get_avatar();
-    if( it.is_craft() ) {
-        const recipe_id id = it.get_making().ident();
-        if( !you.get_group_available_recipes().contains( &id.obj() ) ) {
-            add_msg( m_info, _( "You don't know how to craft the %s!" ), id->result_name() );
-            return;
-        }
-        mp_run_client_craft( false, "", id );
-        return;
-    }
-    const itype_id item = it.typeId();
-    const std::string itname = item->nname( 1U );
-    bool is_byproduct = false;
-    bool can_craft = false;
-    for( const auto &[_, r] : recipe_dict ) {
-        if( !r.obsolete && ( item == r.result() || r.in_byproducts( item ) ) ) {
-            is_byproduct = true;
-            if( you.get_group_available_recipes().contains( &r ) ) {
-                can_craft = true;
-                break;
-            }
-        }
-    }
-    if( !is_byproduct ) {
-        add_msg( m_info, _( "You wonder if it's even possible to craft the %s..." ), itname );
-        return;
-    }
-    if( !can_craft ) {
-        add_msg( m_info, _( "You don't know how to craft the %s!" ), itname );
-        return;
-    }
-    mp_run_client_craft( false, string_format( "r:%s", itname ) );
 }
 
 static void mp_run_client_throw( const item &thrown, const std::string &uid,
@@ -4795,6 +4748,40 @@ static vehicle *mp_mirror_vehicle_at( const tripoint_bub_ms &p, int &part_idx )
     return nullptr;
 }
 
+/* DDA MP v4.0a-381: open the stock vehicle screen (veh_interact) on the
+ * mirrored vehicle. The legacy "Vehicle status"/"Vehicle parts" action rows
+ * used to stream their own host uilists, which duplicated the native screen
+ * reachable through examine. Returns false when no vehicle is known locally so
+ * the caller can fall back to the host intent. */
+static bool mp_open_native_vehicle_ui(
+    const std::optional<tripoint_bub_ms> &mp_target = std::nullopt )
+{
+    const std::optional<tripoint_bub_ms> mp_pos =
+        mp_target ? mp_target : mp_vehicle_menu_tile();
+    if( !mp_pos ) {
+        return false;
+    }
+    if( const char *dismiss = std::getenv( "DDA_MP_TEST_DISMISS_MENUS" );
+        dismiss != nullptr && dismiss[0] != '\0' ) {
+        mp_inv_log( "vehicle ui: native (test dismissed)" );
+        return true;
+    }
+    if( const optional_vpart_position mp_vp = get_map().veh_at( *mp_pos ) ) {
+        mp_inv_log( "vehicle ui: native" );
+        g->exam_vehicle( mp_vp->vehicle(), mp_vp->mount_pos() );
+        mp_inv_log( "vehicle ui: native closed" );
+        return true;
+    }
+    int mp_part_idx = -1;
+    if( vehicle *mp_mv = mp_mirror_vehicle_at( *mp_pos, mp_part_idx ) ) {
+        mp_inv_log( "vehicle ui: native (mirror fallback)" );
+        g->exam_vehicle( *mp_mv, mp_mv->part( mp_part_idx ).mount );
+        mp_inv_log( "vehicle ui: native closed" );
+        return true;
+    }
+    return false;
+}
+
 /* DDA MP v4.0a-315: native workbench menu on the client. Crafting still goes
  * through the existing craft/recraft intents to the host. */
 static void mp_run_workbench()
@@ -5299,7 +5286,11 @@ static void mp_run_vehicle_menu( const std::string &payload )
     if( menu.ret >= 0 && menu.ret < static_cast<int>( client_actions.size() ) ) {
         const std::string &ca = client_actions[menu.ret];
         if( ca == "parts" ) {
-            netplay::client_send_intent( "vehicle_parts", 0, {} );
+            // DDA MP v4.0a-381: "parts" is the stock veh_interact screen; open
+            // it natively instead of streaming a second host uilist.
+            if( !mp_open_native_vehicle_ui( mp_action_target() ) ) {
+                netplay::client_send_intent( "vehicle_parts", 0, {} );
+            }
         } else if( ca == "items" ) {
             netplay::client_send_client_action( ACTION_PICKUP );
         } else if( ca == "engines" ) {
@@ -5330,22 +5321,7 @@ static void mp_run_vehicle_menu( const std::string &payload )
             netplay::client_send_intent( "vehicle_activate_eoc", 0, { eoc_idx } );
             mp_inv_log( string_format( "action: activate_eoc %d", eoc_idx ) );
         } else if( ca == "examine_vehicle" ) {
-            if( const std::optional<tripoint_bub_ms> mp_veh_pos = mp_action_target() ) {
-                if( const optional_vpart_position mp_vp = get_map().veh_at( *mp_veh_pos ) ) {
-                    mp_inv_log( "action: examine_vehicle -> native" );
-                    g->exam_vehicle( mp_vp->vehicle(), mp_vp->mount_pos() );
-                    mp_inv_log( "action: examine_vehicle closed" );
-                } else {
-                    int mp_part_idx = -1;
-                    if( vehicle *mp_mv = mp_mirror_vehicle_at( *mp_veh_pos, mp_part_idx ) ) {
-                        mp_inv_log( "action: examine_vehicle -> native (mirror fallback)" );
-                        g->exam_vehicle( *mp_mv, mp_mv->part( mp_part_idx ).mount );
-                        mp_inv_log( "action: examine_vehicle closed" );
-                    } else {
-                        mp_inv_log( "action: examine_vehicle no part at target" );
-                    }
-                }
-            } else {
+            if( !mp_open_native_vehicle_ui( mp_action_target() ) ) {
                 mp_inv_log( "action: examine_vehicle no vehicle" );
             }
         } else if( ca.rfind( "use_tool:", 0 ) == 0 ) {
@@ -5670,19 +5646,30 @@ static void mp_client_dispatch_action( int act, const std::string &inv_text,
         mp_client_helping = !mp_client_helping;
         return;
     }
-    if( act == MP_ACTION_VEHICLE_INFO ) {
-        netplay::client_send_intent( "vehicle_info", 0, {} );
-        mp_inv_log( "action: vehicle_info" );
+    if( act == MP_ACTION_VEHICLE_INFO || act == MP_ACTION_VEHICLE_PARTS ) {
+        // DDA MP v4.0a-381: these two client-only action-menu rows streamed a
+        // dedicated host uilist (status / damaged parts) even though the stock
+        // veh_interact screen already covers both. Open the native screen on
+        // the mirror instead; only fall back to the host list when no vehicle
+        // is locally known (e.g. the first snapshot has not arrived yet).
+        if( mp_open_native_vehicle_ui() ) {
+            mp_inv_log( act == MP_ACTION_VEHICLE_INFO
+                        ? "action: vehicle_info native"
+                        : "action: vehicle_parts native" );
+            return;
+        }
+        netplay::client_send_intent( act == MP_ACTION_VEHICLE_INFO
+                                     ? "vehicle_info" : "vehicle_parts", 0, {} );
+        mp_inv_log( act == MP_ACTION_VEHICLE_INFO
+                    ? "action: vehicle_info fallback"
+                    : "action: vehicle_parts fallback" );
         return;
     }
     if( act == MP_ACTION_VEHICLE_REFUEL ) {
+        // No client uilist is involved: the host picks a compatible carried
+        // fuel item and refuels directly, so this stays a plain intent.
         netplay::client_send_intent( "vehicle_refuel", 0, {} );
         mp_inv_log( "action: vehicle_refuel" );
-        return;
-    }
-    if( act == MP_ACTION_VEHICLE_PARTS ) {
-        netplay::client_send_intent( "vehicle_parts", 0, {} );
-        mp_inv_log( "action: vehicle_parts" );
         return;
     }
     switch( static_cast<action_id>( act ) ) {
@@ -6302,13 +6289,14 @@ static int mp_client_action_menu()
             MP_REGISTER_ACTION( ACTION_MUTATIONS );
             MP_REGISTER_ACTION( ACTION_WORKOUT );
             MP_REGISTER_ACTION( ACTION_CONTROL_VEHICLE );
-            // DDA MP v4.0a-198: read-only vehicle status from host data.
+            // DDA MP v4.0a-381: status and damaged parts open the native
+            // veh_interact screen on the mirror (no second host uilist).
             entries.emplace_back( MP_ACTION_VEHICLE_INFO, true, -1,
                                   netplay::fork_text( "Vehicle status" ) );
-            // DDA MP v4.0a-201: refuel from carried fuel.
+            // DDA MP v4.0a-201: refuel from carried fuel; a direct host
+            // action, no menu.
             entries.emplace_back( MP_ACTION_VEHICLE_REFUEL, true, -1,
                                   netplay::fork_text( "Refuel vehicle" ) );
-            // DDA MP v4.0a-204: damaged parts / repair.
             entries.emplace_back( MP_ACTION_VEHICLE_PARTS, true, -1,
                                   netplay::fork_text( "Vehicle parts" ) );
             MP_REGISTER_ACTION( ACTION_ITEMACTION );
@@ -12293,6 +12281,12 @@ void run_view_loop()
                         netplay::client_send_intent( "haul_toggle", 0, {} );
                     } else if( action_name == "vehicle_info" ) {
                         netplay::client_send_intent( "vehicle_info", 0, {} );
+                    } else if( action_name == "vehicle_info_native" ) {
+                        // DDA MP v4.0a-381: exercise the native veh_interact
+                        // routing of the client action-menu row.
+                        mp_client_dispatch_action( MP_ACTION_VEHICLE_INFO, "", "" );
+                    } else if( action_name == "vehicle_parts_native" ) {
+                        mp_client_dispatch_action( MP_ACTION_VEHICLE_PARTS, "", "" );
                     } else if( action_name == "vehicle_rename" ) {
                         if( get_map().veh_at( get_avatar().pos_bub() ) ) {
                             netplay::client_send_intent( "vehicle_rename", 0, {},
