@@ -752,6 +752,22 @@ static bool join_fields_dialog( std::string &addr, std::string &nick )
     ctxt.register_action( "DOWN" );
     ctxt.register_action( "ANY_INPUT" );
 
+    // Append printable UTF-8 text to the currently selected field. Used both
+    // for ordinary ANY_INPUT text and for the 2/8 keys that also match the
+    // UP/DOWN bindings below.
+    const auto append_field_text = [&fields, &sel]( const std::string &text ) {
+        std::string &f = fields[sel];
+        const char *str = text.c_str();
+        int len = static_cast<int>( text.length() );
+        while( len > 0 ) {
+            const uint32_t ch = UTF8_getch( &str, &len );
+            // mk_wcwidth filters out control characters
+            if( mk_wcwidth( ch ) >= 0 && f.size() < 40 ) {
+                f += utf32_to_utf8( ch );
+            }
+        }
+    };
+
     while( true ) {
         ui_manager::redraw();
 
@@ -779,13 +795,18 @@ static bool join_fields_dialog( std::string &addr, std::string &nick )
         if( action == "TEXT.QUIT" ) {
             return false;
         }
-        if( action == "UP" ) {
-            // wrap upward: 0 -> 2, otherwise sel - 1
-            sel = ( sel + 3 - 1 ) % 3;
-            continue;
-        }
-        if( action == "DOWN" ) {
-            sel = ( sel + 1 ) % 3;
+        if( action == "UP" || action == "DOWN" ) {
+            // DDA MP v4.0a-382: the default keybindings also map "8"/"2" to
+            // UP/DOWN, which made those digits impossible to type in the host
+            // address. While a text field is selected, a key that produced
+            // printable text is input, not navigation; use the arrow keys to
+            // move between fields.
+            if( sel != SEL_CONNECT && !ev.text.empty() ) {
+                append_field_text( ev.text );
+                continue;
+            }
+            // wrap: UP 0 -> 2, DOWN 2 -> 0
+            sel = action == "UP" ? ( sel + 3 - 1 ) % 3 : ( sel + 1 ) % 3;
             continue;
         }
         if( action == "TEXT.CONFIRM" ) {
@@ -813,16 +834,7 @@ static bool join_fields_dialog( std::string &addr, std::string &nick )
             continue;
         }
         if( action == "ANY_INPUT" && !ev.text.empty() ) {
-            std::string &f = fields[sel];
-            const char *str = ev.text.c_str();
-            int len = static_cast<int>( ev.text.length() );
-            while( len > 0 ) {
-                const uint32_t ch = UTF8_getch( &str, &len );
-                // mk_wcwidth filters out control characters
-                if( mk_wcwidth( ch ) >= 0 && f.size() < 40 ) {
-                    f += utf32_to_utf8( ch );
-                }
-            }
+            append_field_text( ev.text );
             continue;
         }
     }
