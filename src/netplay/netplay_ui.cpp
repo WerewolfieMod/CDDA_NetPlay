@@ -1252,10 +1252,6 @@ static int mp_cursor_dx = 0;
 static int mp_cursor_dy = 0;
 /// DDA MP v4.0a-248: vertical look offset (x can look one z-level up/down).
 static int mp_view_dz = 0;
-/// DDA MP v4.0a-248: 's' shows the host's "Smash where?" prompt and waits for
-/// a direction key (no tile cursor, like choose_direction()).
-static bool mp_smash_prompt = false;
-static std::string mp_smash_text;
 /// DDA MP v4.0a-331: 'e' shows the host's choose_adjacent_highlight prompt:
 /// the same message and highlighted tiles, then the chosen direction goes to
 /// the host as an examine_at intent.
@@ -3009,6 +3005,52 @@ static Uint32 mp_test_construct_dir_timer( void *, SDL_TimerID, Uint32 )
     SDL_PushEvent( &ev );
     return 0;
 }
+
+/* DDA MP v4.0a-386: headless smash-target test. The client now opens the
+ * stock choose_adjacent() prompt, which blocks on input; this timer feeds it
+ * one direction key from DDA_MP_TEST_SMASH_DIR, so the real native popup is
+ * exercised without a focused window. */
+static int mp_test_smash_dx = 0;
+static int mp_test_smash_dy = 0;
+static bool mp_test_smash_shot_ready = false;
+
+static Uint32 mp_test_smash_shot_timer( void *, SDL_TimerID, Uint32 )
+{
+    // Invalidate the main adaptor so the next choose_direction() redraw runs
+    // game::draw() and its draw callbacks, then let the screenshot callback
+    // capture the popup while it is still open (the direction key follows).
+    mp_test_smash_shot_ready = true;
+    g->invalidate_main_ui_adaptor();
+    return 0;
+}
+
+static Uint32 mp_test_smash_key_timer( void *, SDL_TimerID, Uint32 )
+{
+    SDL_Event ev;
+    SDL_zero( ev );
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.down = true;
+    ev.key.repeat = false;
+    if( mp_test_smash_dx > 0 ) {
+        ev.key.key = mp_test_smash_dy < 0 ? SDLK_KP_9 :
+                     mp_test_smash_dy > 0 ? SDLK_KP_3 : SDLK_RIGHT;
+        ev.key.scancode = mp_test_smash_dy < 0 ? SDL_SCANCODE_KP_9 :
+                          mp_test_smash_dy > 0 ? SDL_SCANCODE_KP_3 : SDL_SCANCODE_RIGHT;
+    } else if( mp_test_smash_dx < 0 ) {
+        ev.key.key = mp_test_smash_dy < 0 ? SDLK_KP_7 :
+                     mp_test_smash_dy > 0 ? SDLK_KP_1 : SDLK_LEFT;
+        ev.key.scancode = mp_test_smash_dy < 0 ? SDL_SCANCODE_KP_7 :
+                          mp_test_smash_dy > 0 ? SDL_SCANCODE_KP_1 : SDL_SCANCODE_LEFT;
+    } else if( mp_test_smash_dy > 0 ) {
+        ev.key.key = SDLK_DOWN;
+        ev.key.scancode = SDL_SCANCODE_DOWN;
+    } else {
+        ev.key.key = SDLK_UP;
+        ev.key.scancode = SDL_SCANCODE_UP;
+    }
+    SDL_PushEvent( &ev );
+    return 0;
+}
 #endif
 
 static void mp_run_client_look_around()
@@ -4390,6 +4432,92 @@ static void mp_run_movement_mode()
     const std::string mode = cycle ? "cycle" : chosen.str();
     netplay::client_send_intent( "movement_mode", 0, {}, mode );
     mp_inv_log( string_format( "action: movement_mode %s", mode ) );
+}
+
+/* DDA MP v4.0a-386: native smash target picker. The host's smash() calls
+ * choose_adjacent( "Smash where?" ), which renders the stock static popup and
+ * accepts direction keys or a mouse click on an adjacent tile. The client used
+ * to draw its own one-line hint plus a highlight on all eight tiles and only
+ * understood direction keys; now it runs the same stock prompt on the mirror
+ * and sends the chosen offset to the host as a smash intent. The host still
+ * validates the target and resolves the bash/pulp activity. */
+static void mp_run_native_smash()
+{
+    if( !mp_native_avatar_ready ) {
+        netplay::client_send_client_action( ACTION_SMASH );
+        return;
+    }
+    const tripoint_bub_ms base = get_avatar().pos_bub();
+    // The stock prompt draws through ui_manager; install the game's main
+    // adaptor for its lifetime (like the native look screen), so the client
+    // mirror stays visible under the popup and draw callbacks/screenshots run.
+    shared_ptr_fast<ui_adaptor> mp_main_ui = g->create_or_get_main_ui_adaptor();
+#if defined(TILES)
+    // Optional capture of the native "Smash where?" popup, like the look and
+    // construction shots: choose_adjacent() redraws through ui_manager, so a
+    // draw callback can snapshot the popup before the test direction key.
+    shared_ptr_fast<game::draw_callback_t> mp_shot_cb;
+    SDL_TimerID mp_shot_timer = 0;
+    if( const char *mp_shot = std::getenv( "DDA_MP_TEST_SMASH_SHOT" );
+        mp_shot != nullptr && mp_shot[0] != '\0' ) {
+        const std::string mp_shot_path( mp_shot );
+        mp_shot_cb = make_shared_fast<game::draw_callback_t>( [mp_shot_path]() {
+            static bool mp_shot_done = false;
+            if( mp_shot_done || !mp_test_smash_shot_ready ) {
+                return;
+            }
+            mp_shot_done = true;
+            const bool ok = save_screenshot( mp_shot_path );
+            bool written = false;
+            if( std::FILE *f = std::fopen( mp_shot_path.c_str(), "rb" ) ) {
+                std::fseek( f, 0, SEEK_END );
+                written = std::ftell( f ) > 0;
+                std::fclose( f );
+            }
+            mp_inv_log( std::string( ok || written ? "test: smash screenshot "
+                                       : "test: smash screenshot failed " ) + mp_shot_path );
+        } );
+        g->add_draw_callback( mp_shot_cb );
+        mp_shot_timer = SDL_AddTimer( 1200, mp_test_smash_shot_timer, nullptr );
+    }
+    SDL_TimerID mp_key_timer = 0;
+    if( const char *test_dir = std::getenv( "DDA_MP_TEST_SMASH_DIR" );
+        test_dir != nullptr && test_dir[0] != '\0' &&
+        std::sscanf( test_dir, "%d,%d", &mp_test_smash_dx, &mp_test_smash_dy ) == 2 ) {
+        mp_key_timer = SDL_AddTimer( 1500, mp_test_smash_key_timer, nullptr );
+    }
+#endif
+    const std::optional<tripoint_bub_ms> target =
+        choose_adjacent( base, _( "Smash where?" ), debug_mode );
+#if defined(TILES)
+    if( mp_key_timer != 0 ) {
+        SDL_RemoveTimer( mp_key_timer );
+        mp_key_timer = 0;
+    }
+    if( mp_shot_timer != 0 ) {
+        SDL_RemoveTimer( mp_shot_timer );
+        mp_shot_timer = 0;
+    }
+    mp_shot_cb = nullptr;
+    mp_test_smash_shot_ready = false;
+#endif
+    mp_main_ui = nullptr;
+    // The main adaptor re-lays out w_terrain/camera while the prompt is open;
+    // ask for a fresh streamed frame so the netplay canvas takes over again.
+    netplay::client_request_snapshot();
+    if( !target ) {
+        mp_inv_log( "smash: cancelled" );
+        return;
+    }
+    const tripoint_rel_ms dir = *target - base;
+    if( ( dir.x() == 0 && dir.y() == 0 ) || dir.z() != 0 ) {
+        // The intent carries an x/y offset only; the host has no "smash your
+        // own tile" or vertical-target form for it.
+        mp_inv_log( "smash: cancelled (no horizontal direction)" );
+        return;
+    }
+    netplay::client_send_intent( "smash", 0, { dir.x(), dir.y() } );
+    mp_inv_log( string_format( "smash: target %d,%d", dir.x(), dir.y() ) );
 }
 
 /* DDA MP v4.0a-212: run an inventory command on the wielded item. The client
@@ -6034,16 +6162,12 @@ static void mp_client_dispatch_action( int act, const std::string &inv_text,
             netplay::client_send_intent( "butcher", 0, { 0, 0, mp_pick } );
             break;
         }
-        case ACTION_SMASH: {
-            // DDA MP v4.0a-248: the host's choose_direction shows a popup and
-            // waits for a direction key; it does NOT move a tile cursor. Show
-            // the same message and accept the same direction keys.
-            mp_smash_prompt = true;
-            mp_smash_text = string_format( _( "%s (Direction button or mouse)" ),
-                                           _( "Smash where?" ) );
-            mp_inv_log( "action: smash prompt" );
+        case ACTION_SMASH:
+            // DDA MP v4.0a-386: run the host's own "Smash where?" prompt on
+            // the client mirror (same popup, direction keys and mouse tile
+            // selection) and forward the chosen offset as a smash intent.
+            mp_run_native_smash();
             break;
-        }
         case ACTION_CONSTRUCT:
             // DDA MP v4.0a-171: pick the construction and the direction on the
             // client; the host validates and starts it.
@@ -8339,25 +8463,6 @@ static void mp_force_terrain_redraw()
     }
 }
 
-/* DDA MP v4.0a-256: the host's "Smash where?" prompt marks the eight adjacent
- * tiles with the tileset highlight, like choose_direction(). The client only
- * showed the text, so there was no visible choice. */
-static void mp_queue_smash_highlights()
-{
-    static const point mp_smash_dirs[] = {
-        { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 },
-        { 1, -1 }, { 1, 1 }, { -1, 1 }, { -1, -1 }
-    };
-    map &here = get_map();
-    const tripoint_bub_ms av = get_avatar().pos_bub();
-    for( const point &c : mp_smash_dirs ) {
-        const tripoint_bub_ms p( av.x() + c.x, av.y() + c.y, av.z() );
-        if( here.inbounds( p ) ) {
-            g->draw_highlight( p );
-        }
-    }
-}
-
 /* DDA MP v4.0a-331: the same tiles can_examine_at() marks for the host's
  * choose_adjacent_highlight(), drawn on the client mirror. */
 static void mp_queue_examine_highlights()
@@ -9010,8 +9115,6 @@ void run_view_loop()
     static int mp_pick_gen = 0;
     static std::vector<point> mp_pick_tiles;
     static int mp_pick_sel = 0;
-    // DDA MP v4.0a-248: the smash prompt state lives at file scope so the
-    // action dispatcher can start it.
     // DDA MP v4.0a-10: draw the sidebar in the pixel layer (ImGui) so its
     // position matches the host's exactly and does not depend on the curses
     // grid scale.
@@ -9733,8 +9836,6 @@ void run_view_loop()
                             g->draw_highlight( mp_hp0 );
                         }
                     }
-                } else if( mp_smash_prompt ) {
-                    mp_queue_smash_highlights();
                 } else if( mp_examine_prompt ) {
                     mp_queue_examine_highlights();
                 }
@@ -9744,10 +9845,10 @@ void run_view_loop()
             ui_manager::redraw();
             // DDA MP v4.0a-251: the UI pass may or may not redraw the terrain
             // window, and a static frame never marks it dirty. Re-queue the
-            // pickup/smash highlight and draw the map here, after the UI pass,
+            // pickup/examine highlight and draw the map here, after the UI pass,
             // so the brackets actually reach the screen while the host is idle.
             if( mp_native_render_enabled() &&
-                ( mp_pick_tiles_active || mp_smash_prompt || mp_examine_prompt ) ) {
+                ( mp_pick_tiles_active || mp_examine_prompt ) ) {
                 if( mp_pick_tiles_active ) {
                     map &mp_ph1 = get_map();
                     const tripoint_bub_ms mp_pav1 = get_avatar().pos_bub();
@@ -9758,8 +9859,6 @@ void run_view_loop()
                             g->draw_highlight( mp_hp1 );
                         }
                     }
-                } else if( mp_smash_prompt ) {
-                    mp_queue_smash_highlights();
                 } else {
                     mp_queue_examine_highlights();
                 }
@@ -10362,17 +10461,6 @@ void run_view_loop()
                                             c.x, c.y,
                                             static_cast<int>( lit_level::LIT ), 0, 0, true );
                                     }
-                                } else if( mp_smash_prompt ) {
-                                    static const point mp_sm_dirs[] = {
-                                        { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 },
-                                        { 1, -1 }, { 1, 1 }, { -1, 1 }, { -1, -1 }
-                                    };
-                                    for( const point &c : mp_sm_dirs ) {
-                                        netplay::tiles_backend_draw(
-                                            tiles_backend, 6, "highlight", "",
-                                            c.x, c.y,
-                                            static_cast<int>( lit_level::LIT ), 0, 0, true );
-                                    }
                                 } else if( mp_examine_prompt ) {
                                     map &mp_xh = get_map();
                                     const tripoint_bub_ms mp_xav = get_avatar().pos_bub();
@@ -10429,7 +10517,7 @@ void run_view_loop()
             // freshly stamped canvas (the canvas is stamped earlier in this
             // iteration, so the text survives until the present below).
             // DDA MP v4.0a-86: show the long wait state in the same line.
-            if( !mp_hint_text.empty() || netplay::long_wait_active() || mp_smash_prompt ||
+            if( !mp_hint_text.empty() || netplay::long_wait_active() ||
                 mp_examine_prompt || mp_pick_tiles_active ) {
                 const int mp_hint_w = std::min( TERMX, 48 );
                 if( !mp_hint_win ) {
@@ -10437,9 +10525,8 @@ void run_view_loop()
                                                       point( std::max( 0, ( TERMX - mp_hint_w ) / 2 ), 0 ) );
                 }
                 werase( mp_hint_win );
-                std::string s = mp_smash_prompt ? mp_smash_text :
-                                mp_examine_prompt ? mp_examine_text : mp_hint_text;
-                if( mp_pick_tiles_active && !mp_smash_prompt ) {
+                std::string s = mp_examine_prompt ? mp_examine_text : mp_hint_text;
+                if( mp_pick_tiles_active ) {
                     s = string_format( _( "%s (Direction button or mouse)" ),
                                        _( "Pick up items where?" ) );
                 }
@@ -10591,9 +10678,6 @@ void run_view_loop()
                             g->draw_highlight( mp_hp );
                         }
                     }
-                } else if( mp_smash_prompt ) {
-                    // v4.0a-256: same highlight for the "Smash where?" choice.
-                    mp_queue_smash_highlights();
                 } else if( mp_examine_prompt ) {
                     // v4.0a-331: choose_adjacent_highlight for examine.
                     mp_queue_examine_highlights();
@@ -11020,8 +11104,12 @@ void run_view_loop()
                         }
                         return false;
                     };
-                    if( action_name == "smash" ) {
-                        netplay::client_send_client_action( ACTION_SMASH );
+                    if( action_name == "smash" || action_name == "smash_native" ) {
+                        // DDA MP v4.0a-386: exercise the native choose_adjacent
+                        // prompt. The harness sets DDA_MP_TEST_SMASH_DIR to the
+                        // direction the SDL timer presses.
+                        mp_run_native_smash();
+                        mp_inv_log( "test: smash native" );
                     } else if( action_name == "smash_corpse" ) {
                         // DDA MP test hook: target the revivable corpse the
                         // host's DDA_MP_TEST_HOST_CORPSE hook placed at +1,0.
@@ -13773,48 +13861,6 @@ void run_view_loop()
                                                mp_ex_dir.x, mp_ex_dir.y,
                                                mp_examine_pickup ? 1 : 0 ) );
                     mp_examine_prompt = false;
-                    mp_force_terrain_redraw();
-                }
-                continue;
-            }
-            // DDA MP v4.0a-248: the host's "Smash where?" direction prompt.
-            if( mp_smash_prompt ) {
-                const input_event mp_sm_ev = ctxt.get_raw_input();
-                const int mp_sm_key = mp_sm_ev.get_first_input();
-                if( mp_sm_key == 27 || action == "QUIT" ||
-                    action == "pause" || mp_sm_key == '5' ) {
-                    mp_smash_prompt = false;
-                    // Clear the brackets from the last drawn frame.
-                    mp_force_terrain_redraw();
-                    continue;
-                }
-                point mp_sm_dir( 0, 0 );
-                bool mp_sm_have = true;
-                if( action == "UP" ) {
-                    mp_sm_dir = point( 0, -1 );
-                } else if( action == "DOWN" ) {
-                    mp_sm_dir = point( 0, 1 );
-                } else if( action == "LEFT" ) {
-                    mp_sm_dir = point( -1, 0 );
-                } else if( action == "RIGHT" ) {
-                    mp_sm_dir = point( 1, 0 );
-                } else if( action == "LEFTUP" ) {
-                    mp_sm_dir = point( -1, -1 );
-                } else if( action == "RIGHTUP" ) {
-                    mp_sm_dir = point( 1, -1 );
-                } else if( action == "LEFTDOWN" ) {
-                    mp_sm_dir = point( -1, 1 );
-                } else if( action == "RIGHTDOWN" ) {
-                    mp_sm_dir = point( 1, 1 );
-                } else {
-                    mp_sm_have = false;
-                }
-                if( mp_sm_have ) {
-                    netplay::client_send_intent( "smash", 0,
-                                                 { mp_sm_dir.x, mp_sm_dir.y } );
-                    mp_inv_log( string_format( "smash: target %d,%d",
-                                               mp_sm_dir.x, mp_sm_dir.y ) );
-                    mp_smash_prompt = false;
                     mp_force_terrain_redraw();
                 }
                 continue;
