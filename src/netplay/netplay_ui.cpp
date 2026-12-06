@@ -55,6 +55,7 @@
 #include "map.h"         // get_map (client-side pickup selector scratch tile)
 #include "mapbuffer.h"   // synthetic client-side map bubble
 #include "messages.h"    // client journal mirrored into the game's message list
+#include "move_mode.h"   // stock movement-mode picker (client mirror)
 #include "scores_ui.h"   // single-player death scores screen on the client
 #include "construction.h"        // client-side construction list (data only)
 #include "construction_group.h"  // construction group names
@@ -4376,34 +4377,19 @@ static void mp_run_suicide()
     mp_inv_log( "action: suicide" );
 }
 
-/* DDA MP v4.0a-209: movement-mode picker; the choice is applied on the host. */
+/* DDA MP v4.0a-385: native movement-mode picker. The stock menu is rendered
+ * locally from the character mirror (names, current mode, switch costs); the
+ * host validates and applies the choice to the session avatar. */
 static void mp_run_movement_mode()
 {
-    struct mode_row {
-        const char *id;
-        const char *label;
-    };
-    static const mode_row modes[] = {
-        { "walk", "Walk" }, { "run", "Run" }, { "crouch", "Crouch" }, { "prone", "Prone" }
-    };
-    avatar &you = get_avatar();
-    uilist menu;
-    menu.title = netplay::fork_text( "Movement mode" );
-    for( const mode_row &mode : modes ) {
-        menu.addentry( netplay::fork_text( mode.label ) );
-        if( you.current_movement_mode() == move_mode_id( mode.id ) ) {
-            menu.entries.back().text_color = c_light_green;
-        }
+    move_mode_id chosen;
+    bool cycle = false;
+    if( !choose_movement_mode( chosen, cycle ) ) {
+        return;
     }
-    menu.addentry( netplay::fork_text( "Close" ) );
-    {
-        ui_adaptor blocker( ui_adaptor::disable_uis_below{} );
-        menu.query();
-    }
-    if( menu.ret >= 0 && menu.ret < 4 ) {
-        netplay::client_send_intent( "movement_mode", 0, {}, modes[menu.ret].id );
-        mp_inv_log( string_format( "action: movement_mode %s", modes[menu.ret].id ) );
-    }
+    const std::string mode = cycle ? "cycle" : chosen.str();
+    netplay::client_send_intent( "movement_mode", 0, {}, mode );
+    mp_inv_log( string_format( "action: movement_mode %s", mode ) );
 }
 
 /* DDA MP v4.0a-212: run an inventory command on the wielded item. The client
@@ -12532,6 +12518,12 @@ void run_view_loop()
                         netplay::client_send_intent( "test_grab_start", 0, {} );
                     } else if( action_name == "grab_drag" ) {
                         netplay::client_send_intent( "test_grab_drag", 0, {} );
+                    } else if( action_name == "movement_mode_native" ) {
+                        // DDA MP test hook: exercise the stock picker. The
+                        // harness sets DDA_MP_TEST_MOVEMENT_PICK to the row
+                        // retval (mode index, 1027 for cycle, -1 to cancel).
+                        mp_run_movement_mode();
+                        mp_inv_log( "test: movement mode native" );
                     } else if( action_name == "movement" ) {
                         netplay::client_send_intent( "movement_mode", 0, {}, "run" );
                     } else if( action_name == "sort_armor" ) {

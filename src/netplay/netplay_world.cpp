@@ -10996,7 +10996,17 @@ static bool mp_cmd_movement_mode( const netplay::intent_request &in )
 {
     npc *av = av_session_npc( in.sid );
     if( av != nullptr ) {
-        const move_mode_id mode( in.data );
+        move_mode_id mode( in.data );
+        // DDA MP v4.0a-385: the stock picker's "Cycle move mode" row. Cycle
+        // from the current mode to the next one the avatar can actually use.
+        if( in.data == "cycle" ) {
+            const move_mode_id from = av->current_movement_mode();
+            mode = from->cycle();
+            for( size_t guard = 0; guard < 8 && mode != from &&
+                 !av->can_switch_to( mode ); ++guard ) {
+                mode = mode->cycle();
+            }
+        }
         if( mode.is_valid() && av->can_switch_to( mode ) ) {
             // DDA MP v4.0a-307: charge the same switch cost as the stock
             // movement-mode picker (can go negative; the round gate makes the

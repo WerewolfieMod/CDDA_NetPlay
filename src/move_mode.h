@@ -112,4 +112,9 @@ class move_mode
 
 const std::vector<move_mode_id> &move_modes_by_speed();
 
+/// DDA MP v4.0a-385: the stock movement-mode picker (handle_action.cpp)
+/// without the apply step, so a remote client can show the native menu and
+/// let the host apply the choice to the session avatar.
+bool choose_movement_mode( move_mode_id &chosen, bool &cycle );
+
 #endif // CATA_SRC_MOVE_MODE_H

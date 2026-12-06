@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <initializer_list>
 #include <list>
 #include <map>
@@ -1848,11 +1849,15 @@ static void fire()
     }
 }
 
-static void open_movement_mode_menu()
+/* DDA MP v4.0a-385: the stock movement-mode picker, split from the apply step.
+ * The netplay client renders this same menu from its character mirror and
+ * forwards the choice to the host, which owns the avatar. Returns false when
+ * the player cancelled; `cycle` is set for the "Cycle move mode" row. */
+bool choose_movement_mode( move_mode_id &chosen, bool &cycle )
 {
     avatar &player_character = get_avatar();
     const std::vector<move_mode_id> &modes = move_modes_by_speed();
-    const int cycle = 1027;
+    const int cycle_ret = 1027;
     uilist as_m;
 
     as_m.text = _( "Change to which movement mode?" );
@@ -1872,20 +1877,48 @@ static void open_movement_mode_menu()
                                    curr->letter(),
                                    label );
     }
-    as_m.entries.emplace_back( cycle,
+    as_m.entries.emplace_back( cycle_ret,
                                true, // cycling movement is controlled in relevant functions, always allow
                                hotkey_for_action( ACTION_OPEN_MOVEMENT, /*maximum_modifier_count=*/1 ),
                                _( "Cycle move mode" ) );
     // This should select the middle move mode
     as_m.selected = std::floor( modes.size() / 2 );
-    as_m.query();
+    // DDA MP test hook: pick a row without a window/focus. -1 cancels; the
+    // cycle row uses its 1027 retval like a real query().
+    if( const char *test_pick = std::getenv( "DDA_MP_TEST_MOVEMENT_PICK" );
+        test_pick != nullptr && test_pick[0] != '\0' ) {
+        as_m.ret = std::atoi( test_pick );
+    } else {
+        as_m.query();
+    }
 
-    if( as_m.ret != UILIST_CANCEL ) {
-        if( as_m.ret == cycle ) {
-            player_character.cycle_desired_move_mode();
-        } else {
-            player_character.set_desired_movement_mode( modes[as_m.ret] );
-        }
+    if( as_m.ret == UILIST_CANCEL ) {
+        return false;
+    }
+    if( as_m.ret == cycle_ret ) {
+        cycle = true;
+        return true;
+    }
+    if( as_m.ret < 0 || as_m.ret >= static_cast<int>( modes.size() ) ) {
+        return false;
+    }
+    cycle = false;
+    chosen = modes[as_m.ret];
+    return true;
+}
+
+static void open_movement_mode_menu()
+{
+    move_mode_id chosen;
+    bool cycle = false;
+    if( !choose_movement_mode( chosen, cycle ) ) {
+        return;
+    }
+    avatar &player_character = get_avatar();
+    if( cycle ) {
+        player_character.cycle_desired_move_mode();
+    } else {
+        player_character.set_desired_movement_mode( chosen );
     }
 }
 
